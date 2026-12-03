@@ -94,7 +94,12 @@ function applySettings(next: UserSettings): void {
   keyboard.setBindings(settings.keyBindings)
   mouse.setMode(settings.controlMode)
   mouse.setSensitivity(settings.mouseSensitivity)
-  gyro.setConfig(settings.gyroEnabled, settings.gyroSensitivity, settings.gyroInvertedPitch)
+  gyro.setConfig(
+    settings.gyroEnabled,
+    settings.gyroSensitivity,
+    settings.gyroInvertedPitch,
+    settings.gyroInvertedYaw
+  )
   syncTouchConfig()
   syncCaptureState()
 }

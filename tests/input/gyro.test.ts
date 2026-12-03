@@ -106,5 +106,14 @@ describe('input/gyro singularity-free gravity vector steering', () => {
     })
     expect(right270.mouseX).toBeGreaterThan(MOUSE_PARK_X)
     expect(computeMouseTurnRates(right270.mouseX, right270.mouseY).yawRate).toBeGreaterThan(0)
+
+    // Horizontal (yaw) inversion flips right-bank to turn LEFT
+    const invertedYaw90 = computeGyroSteering({ beta: 20, gamma: -45 }, n90, 90, {
+      sensitivity: 1.0,
+      invertedPitch: false,
+      invertedYaw: true
+    })
+    expect(invertedYaw90.mouseX - MOUSE_PARK_X).toBe(-(right90.mouseX - MOUSE_PARK_X))
+    expect(computeMouseTurnRates(invertedYaw90.mouseX, invertedYaw90.mouseY).yawRate).toBeLessThan(0)
   })
 })

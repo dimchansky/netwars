@@ -954,13 +954,24 @@ export class GameUi {
     )
     card.appendChild(
       selectField(
-        'Gyro Pitch Axis',
+        'Gyro Pitch Axis (Vertical)',
         s.gyroInvertedPitch ? 'inverted' : 'normal',
         [
           ['normal', 'Normal'],
           ['inverted', 'Inverted']
         ],
         (v) => update({ gyroInvertedPitch: v === 'inverted' })
+      )
+    )
+    card.appendChild(
+      selectField(
+        'Gyro Yaw Axis (Horizontal)',
+        s.gyroInvertedYaw ? 'inverted' : 'normal',
+        [
+          ['normal', 'Normal'],
+          ['inverted', 'Inverted']
+        ],
+        (v) => update({ gyroInvertedYaw: v === 'inverted' })
       )
     )
     if (isFullscreenSupported()) {

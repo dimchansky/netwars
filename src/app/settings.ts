@@ -29,6 +29,7 @@ export interface UserSettings {
   gyroEnabled: boolean
   gyroSensitivity: number
   gyroInvertedPitch: boolean
+  gyroInvertedYaw: boolean
 }
 
 const STORAGE_KEY = 'netwars.settings.v1'
@@ -51,7 +52,8 @@ export function defaultSettings(): UserSettings {
     touchDeadzone: 0.12,
     gyroEnabled: false,
     gyroSensitivity: 1.0,
-    gyroInvertedPitch: false
+    gyroInvertedPitch: false,
+    gyroInvertedYaw: false
   }
 }
 
@@ -106,7 +108,9 @@ export function loadSettings(): UserSettings {
           ? Math.max(0.4, Math.min(2.0, parsed.gyroSensitivity))
           : defaults.gyroSensitivity,
       gyroInvertedPitch:
-        typeof parsed.gyroInvertedPitch === 'boolean' ? parsed.gyroInvertedPitch : false
+        typeof parsed.gyroInvertedPitch === 'boolean' ? parsed.gyroInvertedPitch : false,
+      gyroInvertedYaw:
+        typeof parsed.gyroInvertedYaw === 'boolean' ? parsed.gyroInvertedYaw : false
     }
   } catch {
     return defaults

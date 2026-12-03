@@ -46,6 +46,7 @@ export interface GyroVector {
 export interface GyroSteeringOptions {
   sensitivity: number
   invertedPitch: boolean
+  invertedYaw?: boolean
 }
 
 interface DeviceOrientationEventWithPermission {
@@ -127,7 +128,8 @@ export function computeGyroSteering(
   )
 
   // Screen-space up vector has sx < 0 when banking right, so negate rollDeg so banking right turns right
-  const nx = -applyAngularDeadzone(rollDeg, GYRO_DEADZONE_DEG, GYRO_MAX_TILT_DEG)
+  let nx = -applyAngularDeadzone(rollDeg, GYRO_DEADZONE_DEG, GYRO_MAX_TILT_DEG)
+  if (opts.invertedYaw) nx = -nx
   let ny = applyAngularDeadzone(pitchDeg, GYRO_DEADZONE_DEG, GYRO_MAX_TILT_DEG)
   if (opts.invertedPitch) ny = -ny
 
@@ -159,6 +161,7 @@ export class GyroInput {
   private enabled = false
   private sensitivity = 1.0
   private invertedPitch = false
+  private invertedYaw = false
   private permission: GyroPermissionState = 'unknown'
   private neutral: GyroVector | null = null
   private latestSample: GyroSample | null = null
@@ -194,10 +197,16 @@ export class GyroInput {
     return this.enabled
   }
 
-  setConfig(enabled: boolean, sensitivity: number, invertedPitch: boolean): void {
+  setConfig(
+    enabled: boolean,
+    sensitivity: number,
+    invertedPitch: boolean,
+    invertedYaw = false
+  ): void {
     this.enabled = enabled
     this.sensitivity = sensitivity
     this.invertedPitch = invertedPitch
+    this.invertedYaw = invertedYaw
 
     if (!isGyroSupported()) {
       this.permission = 'unsupported'
@@ -264,7 +273,8 @@ export class GyroInput {
     }
     return computeGyroSteering(this.latestSample, this.neutral, getScreenAngle(), {
       sensitivity: this.sensitivity,
-      invertedPitch: this.invertedPitch
+      invertedPitch: this.invertedPitch,
+      invertedYaw: this.invertedYaw
     })
   }
 
