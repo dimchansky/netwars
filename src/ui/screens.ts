@@ -10,7 +10,13 @@ import {
   MIN_START_LEVEL,
   type SinglePlayerCampaign
 } from '../app/campaign'
-import { isFullscreen, isFullscreenSupported, toggleFullscreen } from '../app/mobile'
+import {
+  isFullscreen,
+  isFullscreenSupported,
+  isStandalonePwa,
+  isTouchDeviceDefault,
+  toggleFullscreen
+} from '../app/mobile'
 import { defaultSettings, type UserSettings } from '../app/settings'
 import type { KeyName } from '../core/types'
 import type { GyroPermissionState } from '../input/gyro'
@@ -970,6 +976,14 @@ export class GameUi {
       })
       fsRow.appendChild(fsBtn)
       card.appendChild(fsRow)
+    } else if (isTouchDeviceDefault() && !isStandalonePwa()) {
+      card.appendChild(
+        el(
+          'p',
+          'nw-hint',
+          'Tip: On iPhone Safari, tap Share → Add to Home Screen to launch NetWars in true fullscreen mode.'
+        )
+      )
     }
 
     // Multiplayer Network Settings

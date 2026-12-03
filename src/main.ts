@@ -599,6 +599,9 @@ window.addEventListener('pagehide', () => {
 window.addEventListener('resize', () => {
   renderer.resize()
 })
+window.visualViewport?.addEventListener('resize', () => {
+  renderer.resize()
+})
 
 // Unlock audio on first user gesture anywhere
 const unlockOnce = (): void => {

@@ -14,6 +14,14 @@ test.describe('Mobile UX & Touch Controls', () => {
     page.on('pageerror', (err) => errors.push(err.message))
 
     await page.goto('/')
+    // Verify touch-action: none on #app and PWA manifest + iOS PNG icon load cleanly
+    const touchAction = await page.locator('#app').evaluate((el) => getComputedStyle(el).touchAction)
+    expect(touchAction).toBe('none')
+    const manifestRes = await page.request.get('/manifest.webmanifest')
+    expect(manifestRes.status()).toBe(200)
+    const appleIconRes = await page.request.get('/apple-touch-icon.png')
+    expect(appleIconRes.status()).toBe(200)
+
     // Start Level 1 single player
     await page.getByRole('button', { name: /PLAY SINGLE PLAYER/i }).click()
     await page.getByRole('button', { name: /LAUNCH/i }).click()

@@ -6,6 +6,7 @@
  * `src/core/` stays 100% untouched and desktop/mobile cross-play remains completely fair.
  */
 
+import { isFullscreen, isFullscreenSupported, toggleFullscreen } from '../app/mobile'
 import type { TouchHandedness } from '../app/settings'
 import type { MouseSteeringInput } from '../core/player'
 import type { FrameKeyMap, KeyLatch, KeyName } from '../core/types'
@@ -105,6 +106,7 @@ export class TouchControls {
   private readonly fireBtn: HTMLButtonElement
   private readonly missileBtn: HTMLButtonElement
   private readonly gyroBtn: HTMLButtonElement
+  private readonly fsBtn: HTMLButtonElement | null
   private readonly deathPromptBtn: HTMLButtonElement
 
   private enabled = false
@@ -132,6 +134,12 @@ export class TouchControls {
     this.resetAllInputs()
   }
 
+  private readonly handleFullscreenChange = (): void => {
+    if (this.fsBtn) {
+      this.fsBtn.textContent = isFullscreen() ? 'EXIT FS' : 'FS'
+    }
+  }
+
   constructor(
     container: HTMLElement,
     private readonly callbacks: TouchControlsCallbacks
@@ -141,7 +149,7 @@ export class TouchControls {
     this.root.dataset.testid = 'touch-controls'
     this.root.style.display = 'none'
 
-    // Top bar: Menu + Gyro/Calibrate
+    // Top bar: Menu + Fullscreen (if supported) + Gyro/Calibrate
     const topBar = document.createElement('div')
     topBar.className = 'nw-touch-topbar'
 
@@ -149,6 +157,20 @@ export class TouchControls {
       this.callbacks.onMenuTap()
     })
     topBar.appendChild(menuBtn)
+
+    if (isFullscreenSupported()) {
+      this.fsBtn = this.makeSimpleButton(
+        isFullscreen() ? 'EXIT FS' : 'FS',
+        'nw-touch-pill',
+        'touch-fs-btn',
+        () => {
+          void toggleFullscreen()
+        }
+      )
+      topBar.appendChild(this.fsBtn)
+    } else {
+      this.fsBtn = null
+    }
 
     this.gyroBtn = this.makeSimpleButton('CAL', 'nw-touch-pill nw-touch-pill-hi', 'touch-gyro-btn', () => {
       if (this.gyroPermission === 'needs_gesture') {
@@ -214,6 +236,10 @@ export class TouchControls {
 
     container.appendChild(this.root)
     window.addEventListener('blur', this.handleWindowBlur)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('fullscreenchange', this.handleFullscreenChange)
+      document.addEventListener('webkitfullscreenchange', this.handleFullscreenChange)
+    }
   }
 
   get isVisible(): boolean {
@@ -331,6 +357,10 @@ export class TouchControls {
   dispose(): void {
     this.resetAllInputs()
     window.removeEventListener('blur', this.handleWindowBlur)
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('fullscreenchange', this.handleFullscreenChange)
+      document.removeEventListener('webkitfullscreenchange', this.handleFullscreenChange)
+    }
     this.root.remove()
   }
 
@@ -373,12 +403,48 @@ export class TouchControls {
     btn.className = className
     btn.textContent = label
     btn.dataset.testid = testId
+
+    let activePointerId: number | null = null
+    let lastPointerUpMs = 0
+
+    const clearPointer = (pointerId: number): void => {
+      if (activePointerId === pointerId) activePointerId = null
+    }
+
     btn.addEventListener('pointerdown', (e) => {
       e.stopPropagation()
+      activePointerId = e.pointerId
+      try {
+        btn.setPointerCapture(e.pointerId)
+      } catch {
+        // Ignore synthetic events
+      }
     })
+    btn.addEventListener('pointerup', (e) => {
+      if (activePointerId !== e.pointerId) return
+      activePointerId = null
+      e.stopPropagation()
+      const rect = btn.getBoundingClientRect()
+      const slop = 8
+      const inside =
+        rect.width === 0 ||
+        (e.clientX >= rect.left - slop &&
+          e.clientX <= rect.right + slop &&
+          e.clientY >= rect.top - slop &&
+          e.clientY <= rect.bottom + slop)
+      if (!inside) return
+      lastPointerUpMs = performance.now()
+      onClick()
+    })
+    btn.addEventListener('pointercancel', (e) => clearPointer(e.pointerId))
+    btn.addEventListener('lostpointercapture', (e) => clearPointer(e.pointerId))
     btn.addEventListener('click', (e) => {
       e.preventDefault()
       e.stopPropagation()
+      if (lastPointerUpMs > 0 && performance.now() - lastPointerUpMs < 400) {
+        lastPointerUpMs = 0
+        return
+      }
       onClick()
     })
     return btn

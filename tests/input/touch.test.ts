@@ -141,7 +141,12 @@ describe('TouchControls multi-touch lifecycle', () => {
 
   it('handles 1-step neutral release pulse, simultaneous stick+fire, pointercancel, multi-step catch-up, and death prompt reset', () => {
     const winListeners = new Map<string, Array<() => void>>()
-    vi.stubGlobal('document', { createElement: (t: string) => createMockEl(t) })
+    vi.stubGlobal('document', {
+      documentElement: {},
+      createElement: (t: string) => createMockEl(t),
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    })
     vi.stubGlobal('window', {
       addEventListener: (t: string, fn: () => void) => {
         const list = winListeners.get(t) ?? []
@@ -152,8 +157,11 @@ describe('TouchControls multi-touch lifecycle', () => {
     })
 
     const container = createMockEl('div')
+    let menuTaps = 0
     const tc = new TouchControls(container as unknown as HTMLElement, {
-      onMenuTap: () => {},
+      onMenuTap: () => {
+        menuTaps += 1
+      },
       onDeathConfirmTap: () => {},
       onGyroActivateTap: () => {},
       onGyroCalibrateTap: () => {}
@@ -210,6 +218,19 @@ describe('TouchControls multi-touch lifecycle', () => {
     expect(deathBtn.style.display).toBe('block')
     tc.setFlightState(false, false, false)
     expect(deathBtn.style.display).toBe('none')
+
+    // Simple button drag-off cancellation & pointerup/click deduplication
+    const menuBtn = container.findByTestId('touch-menu-btn')!
+    // Drag off outside button rect (rect is left:10..122, top:200..312) -> must NOT fire
+    menuBtn.dispatch('pointerdown', { pointerId: 9, clientX: 50, clientY: 250 })
+    menuBtn.dispatch('pointerup', { pointerId: 9, clientX: 400, clientY: 50 })
+    expect(menuTaps).toBe(0)
+
+    // Release inside button rect + immediate synthetic click -> must fire exactly ONCE
+    menuBtn.dispatch('pointerdown', { pointerId: 10, clientX: 50, clientY: 250 })
+    menuBtn.dispatch('pointerup', { pointerId: 10, clientX: 55, clientY: 255 })
+    menuBtn.dispatch('click', {})
+    expect(menuTaps).toBe(1)
 
     tc.dispose()
   })

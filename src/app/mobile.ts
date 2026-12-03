@@ -1,7 +1,8 @@
 /**
- * Mobile browser ergonomics: hybrid-laptop-safe touch detection, Screen Wake Lock
+ * Mobile browser ergonomics: hybrid-laptop-safe touch detection, iOS Safari pinch-zoom
+ * prevention (gesture* + multi-touch touchstart/touchmove), Screen Wake Lock
  * (with async cancellation & visibility re-acquire), optional Fullscreen toggle,
- * and a non-blocking dismissible landscape orientation hint on portrait phones.
+ * standalone PWA detection, and a non-blocking dismissible landscape hint.
  */
 
 import type { TouchControlsMode } from './settings'
@@ -13,6 +14,10 @@ interface DocumentWithWebkitFullscreen extends Document {
 
 interface ElementWithWebkitFullscreen extends HTMLElement {
   webkitRequestFullscreen?: () => Promise<void> | void
+}
+
+interface NavigatorWithStandalone extends Navigator {
+  standalone?: boolean
 }
 
 /**
@@ -33,6 +38,21 @@ export function shouldShowTouchControls(mode: TouchControlsMode): boolean {
   if (mode === 'on') return true
   if (mode === 'off') return false
   return isTouchDeviceDefault()
+}
+
+export function isStandalonePwa(): boolean {
+  if (typeof window === 'undefined') return false
+  const nav = navigator as NavigatorWithStandalone
+  if (nav.standalone === true) return true
+  if (typeof window.matchMedia === 'function') {
+    if (
+      window.matchMedia('(display-mode: standalone)').matches ||
+      window.matchMedia('(display-mode: fullscreen)').matches
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 export function isFullscreenSupported(): boolean {
@@ -64,6 +84,11 @@ export async function toggleFullscreen(): Promise<void> {
   }
 }
 
+function isInsideScrollableCard(target: EventTarget | null): boolean {
+  if (!target || typeof (target as Element).closest !== 'function') return false
+  return (target as Element).closest('.nw-card') !== null
+}
+
 export class MobileErgonomics {
   private readonly hintBanner: HTMLDivElement
   private wakeLock: WakeLockSentinel | null = null
@@ -81,6 +106,27 @@ export class MobileErgonomics {
 
   private readonly onResize = (): void => {
     this.updateLandscapeHint()
+  }
+
+  private readonly onGesture = (e: Event): void => {
+    e.preventDefault()
+  }
+
+  private readonly onTouchStart = (e: TouchEvent): void => {
+    // Block multi-touch pinch-zoom (2+ fingers) while keeping single-finger clicks & card scroll intact
+    if (e.touches.length > 1) {
+      e.preventDefault()
+    }
+  }
+
+  private readonly onTouchMove = (e: TouchEvent): void => {
+    if (e.touches.length > 1) {
+      e.preventDefault()
+      return
+    }
+    if (this.flightActive && !isInsideScrollableCard(e.target)) {
+      e.preventDefault()
+    }
   }
 
   constructor(container: HTMLElement) {
@@ -105,6 +151,11 @@ export class MobileErgonomics {
     container.appendChild(this.hintBanner)
 
     document.addEventListener('visibilitychange', this.onVisibilityChange)
+    document.addEventListener('gesturestart', this.onGesture, { passive: false })
+    document.addEventListener('gesturechange', this.onGesture, { passive: false })
+    document.addEventListener('gestureend', this.onGesture, { passive: false })
+    document.addEventListener('touchstart', this.onTouchStart, { passive: false })
+    document.addEventListener('touchmove', this.onTouchMove, { passive: false })
     window.addEventListener('resize', this.onResize)
     window.addEventListener('orientationchange', this.onResize)
     this.updateLandscapeHint()
@@ -162,6 +213,11 @@ export class MobileErgonomics {
   dispose(): void {
     this.releaseWakeLock()
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
+    document.removeEventListener('gesturestart', this.onGesture)
+    document.removeEventListener('gesturechange', this.onGesture)
+    document.removeEventListener('gestureend', this.onGesture)
+    document.removeEventListener('touchstart', this.onTouchStart)
+    document.removeEventListener('touchmove', this.onTouchMove)
     window.removeEventListener('resize', this.onResize)
     window.removeEventListener('orientationchange', this.onResize)
     this.hintBanner.remove()

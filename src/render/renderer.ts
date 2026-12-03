@@ -114,6 +114,34 @@ const PLAYER_SHIP_MODELS: readonly ModelName[] = [
   'player_ship_3'
 ]
 
+export interface VisualViewportLike {
+  width: number
+  height: number
+  scale?: number
+}
+
+/**
+ * Resolve layout viewport size for `position: fixed` canvases.
+ * Uses `visualViewport` only when unzoomed (`scale ≈ 1`) so Safari's dynamic toolbar
+ * changes resize cleanly without shrinking fixed canvases into the top-left when zoomed.
+ */
+export function computeViewportSize(
+  innerW: number,
+  innerH: number,
+  vv?: VisualViewportLike | null
+): { width: number; height: number } {
+  if (vv && Math.abs((vv.scale ?? 1) - 1) < 0.01) {
+    return {
+      width: Math.max(1, Math.round(vv.width)),
+      height: Math.max(1, Math.round(vv.height))
+    }
+  }
+  return {
+    width: Math.max(1, Math.round(innerW)),
+    height: Math.max(1, Math.round(innerH))
+  }
+}
+
 export class GameRenderer {
   readonly canvas: HTMLCanvasElement
   private readonly renderer: THREE.WebGLRenderer
@@ -237,8 +265,11 @@ export class GameRenderer {
   }
 
   getViewportRect(): { x: number; y: number; width: number; height: number } {
-    const w = window.innerWidth
-    const h = window.innerHeight
+    const { width: w, height: h } = computeViewportSize(
+      window.innerWidth,
+      window.innerHeight,
+      window.visualViewport
+    )
     if (this.framingMode === '4:3') {
       const targetAspect = 4 / 3
       if (w / h > targetAspect) {
