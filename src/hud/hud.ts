@@ -16,6 +16,7 @@ import {
 } from '../core/constants'
 import { lvec3MiddleWord, orientationToQ14, vec3DotQ14, vec3ToLvec3 } from '../core/math'
 import {
+  computeMultiplayerRadarBlips,
   MP_SLOT_RADAR_COLORS,
   type MultiplayerWorldState
 } from '../core/multiplayer'
@@ -723,21 +724,16 @@ export class CockpitHud {
 
     const origRadarX = RADAR_CX_REL + SCREEN_ORIGIN_X
     const origRadarY = RADAR_CY_REL + SCREEN_ORIGIN_Y
-    const zoom = state.player.radarZoom
+    const blips = computeMultiplayerRadarBlips(state, UI_COLORS_NORMAL.satellite)
 
-    const plotBlip = (
-      pos: [number, number, number],
-      kind: 'alien' | 'satellite',
-      colorIdx: number
-    ): void => {
-      const b = computeRadarBlip(state.player.pos, state.player.ori, pos, kind, zoom)
-      if (!b) return
+    for (const item of blips) {
+      const b = item.blip
       const sx0 = rcx + (b.stalk[0][0] - origRadarX) * sx
       const sy0 = rcy + (b.stalk[0][1] - origRadarY) * sy
       const bx = rcx + (b.blip[0] - origRadarX) * sx
       const by = rcy + (b.blip[1] - origRadarY) * sy
 
-      ctx.strokeStyle = ega(colorIdx)
+      ctx.strokeStyle = ega(item.colorIdx)
       ctx.lineWidth = lineW
       ctx.beginPath()
       ctx.moveTo(sx0, sy0)
@@ -748,20 +744,6 @@ export class CockpitHud {
       ctx.moveTo(bx, by - p)
       ctx.lineTo(bx, by + p)
       ctx.stroke()
-    }
-
-    for (let slot = 0; slot < 4; slot++) {
-      const peer = state.peers[slot]
-      if (!peer || peer.peerId === state.myPeerId) continue
-      if (!peer.exploding && (peer.status === 0 || peer.status === -1)) {
-        plotBlip(peer.pos, 'alien', MP_SLOT_RADAR_COLORS[slot] ?? 10)
-      }
-      if (peer.satellite && !peer.satellite.exploding) {
-        plotBlip(peer.satellite.pos, 'satellite', UI_COLORS_NORMAL.satellite)
-      }
-    }
-    if (state.satellite && !state.satellite.exploding) {
-      plotBlip(state.satellite.pos, 'satellite', UI_COLORS_NORMAL.satellite)
     }
 
     ctx.restore()

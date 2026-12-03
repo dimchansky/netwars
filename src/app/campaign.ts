@@ -351,7 +351,8 @@ export class SinglePlayerCampaign {
       satelliteCounter: 0,
       haveTarget: false,
       messageTimer: 0,
-      explosionParticles: setup.explosionParticles
+      explosionParticles: setup.explosionParticles,
+      freeAlienOri: Array.from({ length: 8 }, () => null)
     }
   }
 }

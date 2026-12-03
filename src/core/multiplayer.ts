@@ -30,6 +30,7 @@ import {
   vec3ToLvec3Shl
 } from './math'
 import { playerBump, shipStep, type MouseSteeringInput } from './player'
+import { computeRadarBlip } from './radar'
 import type { Rng } from './rng'
 import type {
   FlashKind,
@@ -37,6 +38,7 @@ import type {
   Orientation,
   PlayerShot,
   PlayerState,
+  RadarBlipResult,
   SatelliteState,
   ShipKeyName,
   Vec3
@@ -748,4 +750,69 @@ export function applyRemotePeerSnapshot(
       vel: cloneVec3(rs.vel)
     }))
   }
+}
+
+export interface MpRadarBlip {
+  kind: 'peer' | 'satellite'
+  slot: number
+  peerId?: string
+  colorIdx: number
+  blip: RadarBlipResult
+}
+
+/**
+ * Pure multiplayer radar blip list used by CockpitHud.drawMpRadar.
+ * Cloaked peers (status === -1) remain visible on radar per ch12-quirks.html;
+ * dead (status === 1), away (status === 2), and exploding peers are excluded.
+ */
+export function computeMultiplayerRadarBlips(
+  state: MultiplayerWorldState,
+  satelliteColorIdx = 15
+): MpRadarBlip[] {
+  const out: MpRadarBlip[] = []
+  const zoom = state.player.radarZoom
+
+  for (let slot = 0; slot < 4; slot++) {
+    const peer = state.peers[slot]
+    if (!peer || peer.peerId === state.myPeerId) continue
+    if (!peer.exploding && (peer.status === 0 || peer.status === -1)) {
+      const blip = computeRadarBlip(state.player.pos, state.player.ori, peer.pos, 'alien', zoom)
+      if (blip) {
+        out.push({
+          kind: 'peer',
+          slot,
+          peerId: peer.peerId,
+          colorIdx: MP_SLOT_RADAR_COLORS[slot] ?? 10,
+          blip
+        })
+      }
+    }
+    if (peer.satellite && !peer.satellite.exploding) {
+      const blip = computeRadarBlip(
+        state.player.pos,
+        state.player.ori,
+        peer.satellite.pos,
+        'satellite',
+        zoom
+      )
+      if (blip) {
+        out.push({ kind: 'satellite', slot, colorIdx: satelliteColorIdx, blip })
+      }
+    }
+  }
+
+  if (state.satellite && !state.satellite.exploding) {
+    const blip = computeRadarBlip(
+      state.player.pos,
+      state.player.ori,
+      state.satellite.pos,
+      'satellite',
+      zoom
+    )
+    if (blip) {
+      out.push({ kind: 'satellite', slot: state.mySlot, colorIdx: satelliteColorIdx, blip })
+    }
+  }
+
+  return out
 }
