@@ -1,0 +1,15 @@
+# Local AI working context (plans, critic reviews, research notes)
+.ai-context/
+
+# Dependencies and build outputs
+node_modules/
+dist/
+coverage/
+test-results/
+playwright-report/
+
+# Local environment and OS files
+.env
+.env.local
+.DS_Store
+*.log

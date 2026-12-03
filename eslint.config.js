@@ -1,0 +1,44 @@
+import eslint from '@eslint/js'
+import tseslint from 'typescript-eslint'
+
+export default tseslint.config(
+  eslint.configs.recommended,
+  ...tseslint.configs.recommended,
+  {
+    ignores: ['dist/**', 'node_modules/**', '.ai-context/**']
+  },
+  {
+    files: ['src/core/**/*.ts'],
+    rules: {
+      'no-restricted-globals': [
+        'error',
+        { name: 'window', message: 'src/core must remain browser-independent.' },
+        { name: 'document', message: 'src/core must remain browser-independent.' },
+        { name: 'navigator', message: 'src/core must remain browser-independent.' },
+        { name: 'localStorage', message: 'src/core must remain browser-independent.' },
+        { name: 'sessionStorage', message: 'src/core must remain browser-independent.' },
+        { name: 'location', message: 'src/core must remain browser-independent.' },
+        { name: 'fetch', message: 'src/core must remain browser-independent.' },
+        { name: 'WebSocket', message: 'src/core must remain browser-independent.' },
+        { name: 'RTCPeerConnection', message: 'src/core must remain browser-independent.' },
+        { name: 'requestAnimationFrame', message: 'src/core must remain browser-independent.' },
+        { name: 'AudioContext', message: 'src/core must remain browser-independent.' },
+        { name: 'performance', message: 'src/core must remain browser-independent.' }
+      ],
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            { group: ['node:*'], message: 'src/core must not import Node built-ins.' },
+            { group: ['three', 'three/*'], message: 'src/core must not import Three.js.' },
+            { group: ['@dimchansky/meshpost'], message: 'src/core must not import meshpost.' },
+            {
+              group: ['../render/*', '../hud/*', '../audio/*', '../input/*', '../net/*', '../ui/*'],
+              message: 'src/core must not depend on browser adapter layers.'
+            }
+          ]
+        }
+      ]
+    }
+  }
+)
