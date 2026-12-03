@@ -91,4 +91,28 @@ test.describe('Mobile UX & Touch Controls', () => {
     await expect(page.getByTestId('touch-controls')).toBeHidden()
     await context.close()
   })
+
+  test('displays WebGL context-loss banner and recovers cleanly on restore', async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
+    const page = await context.newPage()
+    await page.goto('/')
+
+    const hasExt = await page.evaluate(() => {
+      const canvas = document.querySelector<HTMLCanvasElement>('.nw-canvas-3d')
+      const gl = canvas?.getContext('webgl2') ?? canvas?.getContext('webgl')
+      const ext = gl?.getExtension('WEBGL_lose_context')
+      if (!ext) return false
+      ext.loseContext()
+      ;(window as unknown as { __loseExt?: WEBGL_lose_context }).__loseExt = ext
+      return true
+    })
+
+    expect(hasExt).toBe(true)
+    await expect(page.getByText(/WebGL context lost/i)).toBeVisible()
+    await page.evaluate(() => {
+      ;(window as unknown as { __loseExt?: WEBGL_lose_context }).__loseExt?.restoreContext()
+    })
+    await expect(page.getByText(/WebGL context lost/i)).toBeHidden()
+    await context.close()
+  })
 })

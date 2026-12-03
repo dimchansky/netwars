@@ -76,6 +76,8 @@ export class GameUi {
   private modal: ModalView = 'none'
   private listeningKey: KeyName | null = null
   private copiedFeedback = false
+  private pointerLockBanner = false
+  private contextLostBanner = false
   private readonly handleRemapKey: (e: KeyboardEvent) => void
 
   constructor(
@@ -116,10 +118,27 @@ export class GameUi {
   }
 
   setPointerLockBanner(show: boolean): void {
-    this.banner.style.display = show ? 'block' : 'none'
-    if (show) {
-      this.banner.textContent = 'Click viewport to lock mouse steering (ESC for menu)'
+    this.pointerLockBanner = show
+    this.syncBanner()
+  }
+
+  setContextLostBanner(lost: boolean): void {
+    this.contextLostBanner = lost
+    this.syncBanner()
+  }
+
+  private syncBanner(): void {
+    if (this.contextLostBanner) {
+      this.banner.style.display = 'block'
+      this.banner.textContent = 'WebGL context lost — restoring graphics...'
+      return
     }
+    if (this.pointerLockBanner) {
+      this.banner.style.display = 'block'
+      this.banner.textContent = 'Click viewport to lock mouse steering (ESC for menu)'
+      return
+    }
+    this.banner.style.display = 'none'
   }
 
   openModal(modal: ModalView): void {

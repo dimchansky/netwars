@@ -546,6 +546,10 @@ mouse.onPointerLockChange = () => {
   syncCaptureState()
 }
 
+renderer.onContextLostChange = (lost) => {
+  ui.setContextLostBanner(lost)
+}
+
 mouse.onPointerUnlockDuringFlight = () => {
   if (mpSession && mpUi?.view === 'flight') {
     mpSession.menuOpen = true

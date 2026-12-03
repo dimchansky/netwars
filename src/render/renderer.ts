@@ -164,6 +164,7 @@ export class GameRenderer {
   private graphicsMode: GraphicsMode = 'polygons'
   private framingMode: FramingMode = 'widescreen'
   private contextLost = false
+  onContextLostChange: ((lost: boolean) => void) | null = null
   private readonly onContextLost: (e: Event) => void
   private readonly onContextRestored: () => void
 
@@ -210,9 +211,12 @@ export class GameRenderer {
     this.onContextLost = (e: Event) => {
       e.preventDefault()
       this.contextLost = true
+      this.onContextLostChange?.(true)
     }
     this.onContextRestored = () => {
       this.contextLost = false
+      this.resize()
+      this.onContextLostChange?.(false)
     }
     this.canvas.addEventListener('webglcontextlost', this.onContextLost)
     this.canvas.addEventListener('webglcontextrestored', this.onContextRestored)
