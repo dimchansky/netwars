@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { runSoundSequence, type SoundSequenceStep } from '../../src/audio/sequencer'
 import { fighterStep, spawnAlien, stepAlien } from '../../src/core/aliens'
 import {
   alienShotHits,
@@ -45,6 +46,7 @@ import satelliteSpawnFixture from './fixtures/satellite_spawn.json'
 import satelliteStepFixture from './fixtures/satellite_step.json'
 import shipStepFixture from './fixtures/ship_step.json'
 import shotHitsFixture from './fixtures/shot_hits.json'
+import soundSequenceFixture from './fixtures/sound_sequence.json'
 
 // Exact tolerances from netwars-reconstruction/tools/doccheck/compare.py
 const TOL_AXIS = 0.01
@@ -1245,6 +1247,20 @@ describe('Oracle parity — Step 1F full frame loop', () => {
       }
 
       assertWalkEqual(mapped, c.expected, `frame_step[${i}] (${c.tag})`)
+    }
+  })
+})
+
+describe('Oracle parity — Phase 2 audio sequencer', () => {
+  it('sound_sequence matches 100% of oracle cases', () => {
+    const fixture = soundSequenceFixture as unknown as OracleFixture<
+      [SoundSequenceStep[]],
+      (number | null)[]
+    >
+    for (let i = 0; i < fixture.cases.length; i++) {
+      const c = fixture.cases[i]!
+      const [steps] = c.args
+      expect(runSoundSequence(steps), `sound_sequence[${i}]`).toEqual(c.expected)
     }
   })
 })

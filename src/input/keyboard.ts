@@ -1,0 +1,192 @@
+/**
+ * Layout-independent keyboard input handler with NetWars latch semantics (ch11-input.html).
+ *
+ * - Uses event.code so keyboard layouts do not matter.
+ * - Continuous actions (steer, throttle, fire) track `held` + `latched`.
+ * - Edge-triggered actions (missile, zoom_in, zoom_out) latch ONCE per physical press
+ *   (!e.repeat, matching DOS KEY(scan) = 0 in control.c) so holding never double-fires.
+ * - Only calls preventDefault() while flight capture is active (or when a screen transition
+ *   callback handles the key), so High Score initials & Settings inputs work cleanly.
+ */
+
+import type { FrameKeyMap, KeyName } from '../core/types'
+
+export type KeyBindings = Record<KeyName, string[]>
+
+export const DEFAULT_KEY_BINDINGS: KeyBindings = {
+  up: ['ArrowUp', 'KeyW'],
+  down: ['ArrowDown', 'KeyS'],
+  left: ['ArrowLeft', 'KeyA'],
+  right: ['ArrowRight', 'KeyD'],
+  shift: ['ShiftLeft', 'ShiftRight', 'KeyE'],
+  ctrl: ['ControlLeft', 'ControlRight', 'KeyQ'],
+  fire: ['Space'],
+  missile: ['Enter', 'KeyF'],
+  zoom_in: ['NumpadAdd', 'Equal'],
+  zoom_out: ['NumpadSubtract', 'Minus']
+}
+
+export const PAUSE_CODES = new Set(['F2', 'KeyP'])
+
+/** Actions that trigger once per physical keydown (not repeated every frame while held). */
+const EDGE_ACTIONS = new Set<KeyName>(['missile', 'zoom_in', 'zoom_out'])
+
+export interface KeyEventLike {
+  code: string
+  repeat?: boolean
+  target?: EventTarget | null
+  preventDefault: () => void
+}
+
+function isEditableTarget(target: EventTarget | null | undefined): boolean {
+  if (!target || typeof target !== 'object') return false
+  const tag = (target as { tagName?: string }).tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+}
+
+export class KeyboardInput {
+  private bindings: KeyBindings
+  private codeToAction = new Map<string, KeyName>()
+  private readonly held = new Set<KeyName>()
+  private readonly latched = new Set<KeyName>()
+  private flightActive = false
+
+  /** Return true if pause/resume was handled (prevents default). */
+  onPauseKey: (() => boolean) | null = null
+  onEscapeKey: (() => void) | null = null
+  /** Return true if a screen transition consumed Enter (prevents leaking into flight missile). */
+  onConfirmKey: (() => boolean) | null = null
+
+  private readonly handleKeyDown: (e: KeyboardEvent) => void
+  private readonly handleKeyUp: (e: KeyboardEvent) => void
+  private readonly handleBlur: () => void
+  private readonly handleVisibility: () => void
+
+  constructor(bindings: KeyBindings = DEFAULT_KEY_BINDINGS) {
+    this.bindings = cloneBindings(bindings)
+    this.rebuildMap()
+
+    this.handleKeyDown = (e: KeyboardEvent) => this.onKeyDown(e)
+    this.handleKeyUp = (e: KeyboardEvent) => this.onKeyUp(e)
+    this.handleBlur = () => this.clearHeld()
+    this.handleVisibility = () => {
+      if (document.hidden) this.clearHeld()
+    }
+  }
+
+  attach(target: Window = window, doc: Document = document): void {
+    target.addEventListener('keydown', this.handleKeyDown)
+    target.addEventListener('keyup', this.handleKeyUp)
+    target.addEventListener('blur', this.handleBlur)
+    doc.addEventListener('visibilitychange', this.handleVisibility)
+  }
+
+  detach(target: Window = window, doc: Document = document): void {
+    target.removeEventListener('keydown', this.handleKeyDown)
+    target.removeEventListener('keyup', this.handleKeyUp)
+    target.removeEventListener('blur', this.handleBlur)
+    doc.removeEventListener('visibilitychange', this.handleVisibility)
+  }
+
+  setFlightActive(active: boolean): void {
+    this.flightActive = active
+    if (!active) {
+      this.clearAll()
+    }
+  }
+
+  setBindings(bindings: KeyBindings): void {
+    this.bindings = cloneBindings(bindings)
+    this.rebuildMap()
+  }
+
+  getBindings(): KeyBindings {
+    return cloneBindings(this.bindings)
+  }
+
+  /** Directly process a keydown event (exported for unit testing without DOM). */
+  onKeyDown(e: KeyEventLike): void {
+    if (e.code === 'Escape') {
+      if (this.flightActive) e.preventDefault()
+      if (!e.repeat) this.onEscapeKey?.()
+      return
+    }
+
+    if (PAUSE_CODES.has(e.code) && !isEditableTarget(e.target)) {
+      if (!e.repeat && this.onPauseKey?.()) {
+        e.preventDefault()
+        return
+      }
+      if (this.flightActive) {
+        e.preventDefault()
+        return
+      }
+    }
+
+    if (e.code === 'Enter' && !e.repeat && !isEditableTarget(e.target)) {
+      if (this.onConfirmKey?.()) {
+        e.preventDefault()
+        return
+      }
+    }
+
+    const action = this.codeToAction.get(e.code)
+    if (!action) return
+
+    if (this.flightActive) {
+      e.preventDefault()
+      if (EDGE_ACTIONS.has(action)) {
+        if (!e.repeat) {
+          this.latched.add(action)
+        }
+      } else {
+        this.held.add(action)
+        this.latched.add(action)
+      }
+    }
+  }
+
+  /** Directly process a keyup event. */
+  onKeyUp(e: { code: string }): void {
+    const action = this.codeToAction.get(e.code)
+    if (!action) return
+    this.held.delete(action)
+  }
+
+  /** Consume latched keys for one simulation step and build FrameKeyMap. */
+  consumeFrameKeys(): FrameKeyMap {
+    const map: FrameKeyMap = {}
+    const actions = new Set<KeyName>([...this.held, ...this.latched])
+    for (const action of actions) {
+      map[action] = this.held.has(action) ? 'held' : 'tapped'
+    }
+    this.latched.clear()
+    return map
+  }
+
+  clearHeld(): void {
+    this.held.clear()
+  }
+
+  clearAll(): void {
+    this.held.clear()
+    this.latched.clear()
+  }
+
+  private rebuildMap(): void {
+    this.codeToAction.clear()
+    for (const [action, codes] of Object.entries(this.bindings) as [KeyName, string[]][]) {
+      for (const code of codes) {
+        this.codeToAction.set(code, action)
+      }
+    }
+  }
+}
+
+function cloneBindings(b: KeyBindings): KeyBindings {
+  const out = {} as KeyBindings
+  for (const [k, v] of Object.entries(b) as [KeyName, string[]][]) {
+    out[k] = [...v]
+  }
+  return out
+}

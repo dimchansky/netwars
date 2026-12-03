@@ -17,11 +17,15 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.22.0",
+    "@types/three": "^0.187.0",
     "eslint": "^9.22.0",
     "prettier": "^3.5.3",
     "typescript": "^5.8.2",
     "typescript-eslint": "^8.26.1",
     "vite": "^6.2.1",
     "vitest": "^3.0.8"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
   }
 }

@@ -1,0 +1,530 @@
+/**
+ * High-resolution retro 3D renderer built on Three.js (ADR-003).
+ *
+ * - Flat-shaded EGA polygon models (or brightened Lines-mode wireframes)
+ * - Hardware depth buffer, smooth 60-240 FPS snapshot interpolation
+ * - 49° vertical FOV, Widescreen or Classic 4:3 framing
+ * - Full-sphere starfield, authentic disc laser bolts (render_shot / fill_disc),
+ *   expanding hit rings, and pooled zero-allocation explosion particle bursts
+ */
+
+import * as THREE from 'three'
+import type { ModelName } from '../assets/models'
+import { EGA_PALETTE, UI_COLORS_NORMAL } from '../assets/palette'
+import type { AlienState, FlashKind, SinglePlayerWorldState, Vec3 } from '../core/types'
+import { nwOriToThreeQuaternion, nwPosToThree, WORLD_SCALE } from './coords'
+import {
+  canInterpolateAlien,
+  canInterpolateAlienShot,
+  canInterpolateMissile,
+  canInterpolatePlayerShot,
+  canInterpolatePod,
+  canInterpolateSatellite,
+  interpolatePlayerCamera,
+  interpolateTransform
+} from './interp'
+import { ModelCache, type GraphicsMode } from './meshes'
+
+export type FramingMode = 'widescreen' | '4:3'
+
+const VFOV_DEG = 49
+const CAM_NEAR = 0.25
+const CAM_FAR = 4500
+
+// Precomputed flash clear colors (no per-frame Color allocations)
+const FLASH_HEX_NONE = 0x000000
+const FLASH_HEX_COLLISION = new THREE.Color(EGA_PALETTE[UI_COLORS_NORMAL.collisionFlash]!).getHex()
+const FLASH_HEX_HIT = new THREE.Color(EGA_PALETTE[UI_COLORS_NORMAL.hitFlash]!).getHex()
+const FLASH_HEX_POWERED = new THREE.Color(EGA_PALETTE[UI_COLORS_NORMAL.poweredHitFlash]!).getHex()
+
+// Original render_shot (src/render.c L609, L628-634):
+// fill_disc draws a round disc of world radius 0x20 * (4/3) ≈ 42.67 world units.
+const SHOT_DISC_WORLD_RADIUS = (0x20 * 4) / 3 // ~42.67 world units
+const SHOT_DISC_RADIUS = SHOT_DISC_WORLD_RADIUS * WORLD_SCALE // ~0.667 Three.js units
+
+// Deterministic 38 explosion spark directions (matching NetWars' polygon-mode sparks)
+const SPARK_DIRS: THREE.Vector3[] = []
+{
+  let s = 0x12345678
+  const next = (): number => {
+    s = (Math.imul(s, 0x015a4e35) + 1) >>> 0
+    return ((s >>> 16) & 0x7fff) / 16384 - 1
+  }
+  for (let i = 0; i < 38; i++) {
+    const v = new THREE.Vector3(next(), next(), next())
+    if (v.lengthSq() < 0.001) v.set(1, 0, 0)
+    v.normalize().multiplyScalar(0.6 + (i % 5) * 0.18)
+    SPARK_DIRS.push(v)
+  }
+}
+
+function buildSparkGeometry(count: number): THREE.BufferGeometry {
+  const positions = new Float32Array(count * 3)
+  const colors = new Float32Array(count * 3)
+  const cYellow = new THREE.Color(EGA_PALETTE[14]!)
+  const cRed = new THREE.Color(EGA_PALETTE[12]!)
+  for (let i = 0; i < count; i++) {
+    const dir = SPARK_DIRS[i]!
+    positions[i * 3] = dir.x
+    positions[i * 3 + 1] = dir.y
+    positions[i * 3 + 2] = dir.z
+    const c = i % 2 === 0 ? cYellow : cRed
+    colors[i * 3] = c.r
+    colors[i * 3 + 1] = c.g
+    colors[i * 3 + 2] = c.b
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  return geo
+}
+
+function alienModelName(a: AlienState): ModelName {
+  if (a.mutantModel || a.state === 'mutant') return 'alien_mutant'
+  switch (a.kind) {
+    case 'pirate':
+      return 'alien_pirate'
+    case 'fighter':
+      return 'alien_fighter'
+    case 'guardian':
+      return 'alien_guardian'
+    case 'commander':
+      return 'alien_commander'
+  }
+}
+
+function satelliteModelName(kind: number): ModelName {
+  switch (kind) {
+    case 1:
+      return 'satellite_0'
+    case 2:
+      return 'model_8b76' // SP missiles satellite
+    case 3:
+      return 'satellite_2'
+    default:
+      return 'satellite_3'
+  }
+}
+
+export class GameRenderer {
+  readonly canvas: HTMLCanvasElement
+  private readonly renderer: THREE.WebGLRenderer
+  private readonly scene = new THREE.Scene()
+  private readonly camera = new THREE.PerspectiveCamera(VFOV_DEG, 4 / 3, CAM_NEAR, CAM_FAR)
+  private readonly models = new ModelCache()
+  private readonly dynamicGroup = new THREE.Group()
+  private readonly titleGroup = new THREE.Group()
+  private readonly starField: THREE.Points
+
+  // Shared geometries & materials (allocated once, disposed once)
+  private readonly shotDiscGeo: THREE.CircleGeometry
+  private readonly ringGeo: THREE.RingGeometry
+  private readonly sparkGeo38: THREE.BufferGeometry
+  private readonly sparkGeo12: THREE.BufferGeometry
+  private readonly matShotWhite = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    side: THREE.DoubleSide
+  })
+  private readonly matShotYellow = new THREE.MeshBasicMaterial({
+    color: 0xffff55,
+    side: THREE.DoubleSide
+  })
+  private readonly matShotAlien = new THREE.MeshBasicMaterial({
+    color: 0x55ff55,
+    side: THREE.DoubleSide
+  })
+  private readonly matHitRing = new THREE.MeshBasicMaterial({
+    color: 0xff5555,
+    side: THREE.DoubleSide
+  })
+  private readonly matSpark = new THREE.PointsMaterial({
+    size: 4.0,
+    sizeAttenuation: false,
+    vertexColors: true
+  })
+
+  // Pooled scene objects (zero per-frame allocations)
+  private readonly meshPool = new Map<string, THREE.Group>()
+  private readonly playerShotPool: THREE.Mesh[] = []
+  private readonly hitRingPool: THREE.Mesh[] = []
+  private readonly alienShotPool: THREE.Mesh[] = []
+  private readonly explosionPool38: THREE.Points[] = []
+  private readonly explosionPool12: THREE.Points[] = []
+
+  private graphicsMode: GraphicsMode = 'polygons'
+  private framingMode: FramingMode = 'widescreen'
+  private contextLost = false
+  private readonly onContextLost: (e: Event) => void
+  private readonly onContextRestored: () => void
+
+  constructor(container: HTMLElement) {
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance'
+    })
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    this.renderer.setClearColor(FLASH_HEX_NONE, 1)
+    this.canvas = this.renderer.domElement
+    this.canvas.className = 'nw-canvas-3d'
+    container.appendChild(this.canvas)
+
+    this.scene.add(this.dynamicGroup)
+    this.scene.add(this.titleGroup)
+
+    this.starField = this.buildStarfield()
+    this.scene.add(this.starField)
+
+    // Authentic round laser disc (render_shot / fill_disc)
+    this.shotDiscGeo = new THREE.CircleGeometry(SHOT_DISC_RADIUS, 16)
+    this.ringGeo = new THREE.RingGeometry(0.55, 1.0, 20)
+    this.sparkGeo38 = buildSparkGeometry(38)
+    this.sparkGeo12 = buildSparkGeometry(12)
+
+    // Pre-allocate pools for shots, hit rings, and explosions
+    for (let i = 0; i < 8; i++) {
+      this.playerShotPool.push(new THREE.Mesh(this.shotDiscGeo, this.matShotWhite))
+      this.hitRingPool.push(new THREE.Mesh(this.ringGeo, this.matHitRing))
+      this.alienShotPool.push(new THREE.Mesh(this.shotDiscGeo, this.matShotAlien))
+    }
+    for (let i = 0; i < 24; i++) {
+      this.explosionPool38.push(new THREE.Points(this.sparkGeo38, this.matSpark))
+      this.explosionPool12.push(new THREE.Points(this.sparkGeo12, this.matSpark))
+    }
+
+    this.buildTitleShowcase()
+
+    this.onContextLost = (e: Event) => {
+      e.preventDefault()
+      this.contextLost = true
+    }
+    this.onContextRestored = () => {
+      this.contextLost = false
+    }
+    this.canvas.addEventListener('webglcontextlost', this.onContextLost)
+    this.canvas.addEventListener('webglcontextrestored', this.onContextRestored)
+    this.resize()
+  }
+
+  setGraphicsMode(mode: GraphicsMode): void {
+    if (this.graphicsMode === mode) return
+    this.graphicsMode = mode
+    this.meshPool.clear()
+    this.buildTitleShowcase()
+  }
+
+  setFramingMode(mode: FramingMode): void {
+    if (this.framingMode === mode) return
+    this.framingMode = mode
+    this.resize()
+  }
+
+  getViewportRect(): { x: number; y: number; width: number; height: number } {
+    const w = window.innerWidth
+    const h = window.innerHeight
+    if (this.framingMode === '4:3') {
+      const targetAspect = 4 / 3
+      if (w / h > targetAspect) {
+        const vw = Math.round(h * targetAspect)
+        return { x: Math.round((w - vw) / 2), y: 0, width: vw, height: h }
+      }
+      const vh = Math.round(w / targetAspect)
+      return { x: 0, y: Math.round((h - vh) / 2), width: w, height: vh }
+    }
+    return { x: 0, y: 0, width: w, height: h }
+  }
+
+  resize(): void {
+    const rect = this.getViewportRect()
+    this.renderer.setSize(rect.width, rect.height, false)
+    this.canvas.style.left = `${rect.x}px`
+    this.canvas.style.top = `${rect.y}px`
+    this.canvas.style.width = `${rect.width}px`
+    this.canvas.style.height = `${rect.height}px`
+    this.camera.aspect = Math.max(0.1, rect.width / Math.max(1, rect.height))
+    this.camera.updateProjectionMatrix()
+  }
+
+  /** Render animated 3D title / attract background. */
+  renderTitle(timeSec: number): void {
+    if (this.contextLost) return
+    this.dynamicGroup.visible = false
+    this.titleGroup.visible = true
+    this.renderer.setClearColor(FLASH_HEX_NONE, 1)
+
+    this.camera.position.set(0, 0, 22)
+    this.camera.quaternion.identity()
+    this.starField.position.copy(this.camera.position)
+    this.starField.rotation.y = timeSec * 0.04
+    this.starField.rotation.x = timeSec * 0.015
+
+    this.titleGroup.rotation.y = Math.sin(timeSec * 0.6) * 0.45
+    this.titleGroup.rotation.x = Math.sin(timeSec * 0.4) * 0.15
+    this.renderer.render(this.scene, this.camera)
+  }
+
+  /** Render one interpolated gameplay frame. */
+  renderWorld(
+    prev: SinglePlayerWorldState | null,
+    curr: SinglePlayerWorldState,
+    alpha: number,
+    flash: FlashKind
+  ): void {
+    if (this.contextLost) return
+    this.titleGroup.visible = false
+    this.dynamicGroup.visible = true
+
+    const bgHex =
+      flash === 'collision'
+        ? FLASH_HEX_COLLISION
+        : flash === 'hit'
+          ? FLASH_HEX_HIT
+          : flash === 'powered'
+            ? FLASH_HEX_POWERED
+            : FLASH_HEX_NONE
+    this.renderer.setClearColor(bgHex, 1)
+
+    const cam = interpolatePlayerCamera(prev, curr, alpha)
+    nwPosToThree(cam.pos, this.camera.position)
+    this.camera.quaternion.copy(cam.quat)
+    this.starField.position.copy(this.camera.position)
+    this.starField.rotation.set(0, 0, 0)
+
+    this.dynamicGroup.clear()
+    let exp38Idx = 0
+    let exp12Idx = 0
+
+    const addExplosion = (pos: Vec3, age: number, particleCount: number): void => {
+      const use38 = particleCount > 12
+      const pool = use38 ? this.explosionPool38 : this.explosionPool12
+      const idx = use38 ? exp38Idx++ : exp12Idx++
+      const pts = pool[idx]
+      if (!pts) return
+      const spread = Math.max(1, age) * 18 * WORLD_SCALE
+      nwPosToThree(pos, pts.position)
+      pts.scale.setScalar(spread)
+      this.dynamicGroup.add(pts)
+    }
+
+    // 1. Aliens
+    for (let i = 0; i < curr.aliens.length; i++) {
+      const a = curr.aliens[i]
+      if (!a) continue
+      const pa = prev?.aliens[i] ?? null
+      const interp = canInterpolateAlien(pa, a)
+        ? interpolateTransform(pa!.pos, pa!.ori, a.pos, a.ori, alpha)
+        : interpolateTransform(null, null, a.pos, a.ori, 1)
+
+      if (a.state === 'exploding') {
+        addExplosion(interp.pos, a.displayExponent, curr.explosionParticles)
+      } else {
+        const mesh = this.getPooledModel(`alien:${i}`, alienModelName(a))
+        nwPosToThree(interp.pos, mesh.position)
+        mesh.quaternion.copy(interp.quat)
+        this.dynamicGroup.add(mesh)
+      }
+    }
+
+    // 2. Pods
+    for (let i = 0; i < curr.pods.length; i++) {
+      const p = curr.pods[i]
+      if (!p) continue
+      const pp = prev?.pods[i] ?? null
+      const interp = canInterpolatePod(pp, p)
+        ? interpolateTransform(pp!.pos, pp!.ori, p.pos, p.ori, alpha)
+        : interpolateTransform(null, null, p.pos, p.ori, 1)
+
+      if (p.state === 'exploding') {
+        addExplosion(interp.pos, p.displayExponent, curr.explosionParticles)
+      } else {
+        const mesh = this.getPooledModel(`pod:${i}`, 'pod')
+        nwPosToThree(interp.pos, mesh.position)
+        mesh.quaternion.copy(interp.quat)
+        this.dynamicGroup.add(mesh)
+      }
+    }
+
+    // 3. Enemy missiles
+    for (let i = 0; i < curr.enemyMissiles.length; i++) {
+      const m = curr.enemyMissiles[i]
+      if (!m) continue
+      const pm = prev?.enemyMissiles[i] ?? null
+      const interp = canInterpolateMissile(pm, m)
+        ? interpolateTransform(pm!.pos, pm!.ori, m.pos, m.ori, alpha)
+        : interpolateTransform(null, null, m.pos, m.ori, 1)
+
+      if (m.state === 'exploding') {
+        addExplosion(interp.pos, m.displayExponent, 12)
+      } else {
+        const name: ModelName = m.owner === 'pirate' ? 'enemy_missile_0' : 'enemy_missile_1'
+        const mesh = this.getPooledModel(`emissile:${i}`, name)
+        nwPosToThree(interp.pos, mesh.position)
+        mesh.quaternion.copy(interp.quat)
+        this.dynamicGroup.add(mesh)
+      }
+    }
+
+    // 4. Player missiles
+    for (let i = 0; i < curr.playerMissiles.length; i++) {
+      const m = curr.playerMissiles[i]
+      if (!m) continue
+      const pm = prev?.playerMissiles[i] ?? null
+      const interp = canInterpolateMissile(pm, m)
+        ? interpolateTransform(pm!.pos, pm!.ori, m.pos, m.ori, alpha)
+        : interpolateTransform(null, null, m.pos, m.ori, 1)
+
+      if (m.state === 'exploding') {
+        addExplosion(interp.pos, m.displayExponent, 12)
+      } else {
+        const mesh = this.getPooledModel(`pmissile:${i}`, 'player_missile')
+        nwPosToThree(interp.pos, mesh.position)
+        mesh.quaternion.copy(interp.quat)
+        this.dynamicGroup.add(mesh)
+      }
+    }
+
+    // 5. Satellite
+    if (curr.satellite) {
+      const s = curr.satellite
+      const ps = prev?.satellite ?? null
+      const interp = canInterpolateSatellite(ps, s)
+        ? interpolateTransform(ps!.pos, ps!.ori, s.pos, s.ori, alpha)
+        : interpolateTransform(null, null, s.pos, s.ori, 1)
+
+      if (s.exploding) {
+        addExplosion(interp.pos, s.displayExponent, 12)
+      } else {
+        const mesh = this.getPooledModel('sat:0', satelliteModelName(s.kind))
+        nwPosToThree(interp.pos, mesh.position)
+        mesh.quaternion.copy(interp.quat)
+        this.dynamicGroup.add(mesh)
+      }
+    }
+
+    // 6. Player shots (authentic bright camera-facing discs) & expanding red hit rings
+    for (let i = 0; i < curr.playerShots.length; i++) {
+      const s = curr.playerShots[i]
+      if (!s) continue
+      const ps = prev?.playerShots[i] ?? null
+
+      if (s.explosion !== undefined) {
+        const ring = this.hitRingPool[i]!
+        // Original render_shot (render.c L580): r_out = ((state & 7) * 4 + 36) * 4/3 world units
+        const step = (s.explosion + 8) & 7
+        const rOutWorld = ((step * 4 + 0x24) * 4) / 3
+        const r = rOutWorld * WORLD_SCALE
+        nwPosToThree(s.pos, ring.position)
+        ring.quaternion.copy(this.camera.quaternion)
+        ring.scale.setScalar(r)
+        this.dynamicGroup.add(ring)
+      } else {
+        const interp = canInterpolatePlayerShot(ps, s)
+          ? interpolateTransform(ps!.pos, ps!.ori, s.pos, s.ori, alpha)
+          : interpolateTransform(null, null, s.pos, s.ori, 1)
+        const disc = this.playerShotPool[i]!
+        disc.material = s.powered ? this.matShotYellow : this.matShotWhite
+        nwPosToThree(interp.pos, disc.position)
+        disc.quaternion.copy(this.camera.quaternion)
+        // Ensure far shots remain clearly visible (matching fill_disc's 5-pixel plus minimum)
+        const dist = disc.position.distanceTo(this.camera.position)
+        const minScale = Math.max(1, (dist * 0.0045) / SHOT_DISC_RADIUS)
+        disc.scale.setScalar(minScale)
+        this.dynamicGroup.add(disc)
+      }
+    }
+
+    // 7. Alien shots (bright camera-facing discs)
+    for (let i = 0; i < curr.alienShots.length; i++) {
+      const s = curr.alienShots[i]
+      if (!s) continue
+      const ps = prev?.alienShots[i] ?? null
+      const interp = canInterpolateAlienShot(ps, s)
+        ? interpolateTransform(ps!.pos, ps!.ori, s.pos, s.ori, alpha)
+        : interpolateTransform(null, null, s.pos, s.ori, 1)
+      const disc = this.alienShotPool[i]!
+      nwPosToThree(interp.pos, disc.position)
+      disc.quaternion.copy(this.camera.quaternion)
+      const dist = disc.position.distanceTo(this.camera.position)
+      const minScale = Math.max(1, (dist * 0.0045) / SHOT_DISC_RADIUS)
+      disc.scale.setScalar(minScale)
+      this.dynamicGroup.add(disc)
+    }
+
+    this.renderer.render(this.scene, this.camera)
+  }
+
+  dispose(): void {
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost)
+    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored)
+    this.models.dispose()
+    this.starField.geometry.dispose()
+    ;(this.starField.material as THREE.Material).dispose()
+    this.shotDiscGeo.dispose()
+    this.ringGeo.dispose()
+    this.sparkGeo38.dispose()
+    this.sparkGeo12.dispose()
+    this.matShotWhite.dispose()
+    this.matShotYellow.dispose()
+    this.matShotAlien.dispose()
+    this.matHitRing.dispose()
+    this.matSpark.dispose()
+    this.renderer.dispose()
+    this.canvas.remove()
+  }
+
+  private getPooledModel(slotKey: string, modelName: ModelName): THREE.Group {
+    const key = `${slotKey}:${modelName}:${this.graphicsMode}`
+    let obj = this.meshPool.get(key)
+    if (!obj) {
+      obj = this.models.createObject(modelName, this.graphicsMode)
+      this.meshPool.set(key, obj)
+    }
+    return obj
+  }
+
+  private buildTitleShowcase(): void {
+    this.titleGroup.clear()
+    const ship = this.models.createObject('player_ship_0', this.graphicsMode)
+    ship.scale.setScalar(2.4)
+    ship.quaternion.copy(
+      nwOriToThreeQuaternion({
+        fwd: [0, 0, 1],
+        right: [1, 0, 0],
+        up: [0, 1, 0]
+      })
+    )
+    this.titleGroup.add(ship)
+  }
+
+  private buildStarfield(): THREE.Points {
+    const count = 650
+    const positions = new Float32Array(count * 3)
+    const colors = new Float32Array(count * 3)
+    let seed = 0x51a7f1e1
+    const next = (): number => {
+      seed = (Math.imul(seed, 0x015a4e35) + 1) >>> 0
+      return ((seed >>> 16) & 0x7fff) / 32768
+    }
+    for (let i = 0; i < count; i++) {
+      const u = next() * 2 - 1
+      const theta = next() * Math.PI * 2
+      const r = Math.sqrt(Math.max(0, 1 - u * u))
+      const dist = 2200
+      positions[i * 3] = r * Math.cos(theta) * dist
+      positions[i * 3 + 1] = u * dist
+      positions[i * 3 + 2] = r * Math.sin(theta) * dist
+      const brightness = i % 3 === 0 ? 1.0 : i % 3 === 1 ? 0.67 : 0.42
+      colors[i * 3] = brightness
+      colors[i * 3 + 1] = brightness
+      colors[i * 3 + 2] = brightness
+    }
+    const geo = new THREE.BufferGeometry()
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+    const mat = new THREE.PointsMaterial({
+      size: 2.0,
+      sizeAttenuation: false,
+      vertexColors: true
+    })
+    return new THREE.Points(geo, mat)
+  }
+}
