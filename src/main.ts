@@ -6,6 +6,7 @@ import {
   SinglePlayerCampaign
 } from './app/campaign'
 import { GameLoop, type MultiplayerLoopSession } from './app/loop'
+import { MobileErgonomics, shouldShowTouchControls } from './app/mobile'
 import { loadSettings, saveSettings, type UserSettings } from './app/settings'
 import { RetroAudioBackend } from './audio/retro'
 import {
@@ -14,8 +15,10 @@ import {
 } from './core/multiplayer'
 import { BorlandLcgRng } from './core/rng'
 import { CockpitHud } from './hud/hud'
+import { GyroInput } from './input/gyro'
 import { KeyboardInput } from './input/keyboard'
 import { MouseInput } from './input/mouse'
+import { TouchControls } from './input/touch'
 import {
   buildInviteUrl,
   canEncryptOverMqtt,
@@ -42,11 +45,44 @@ const hud = new CockpitHud(root)
 const audio = new RetroAudioBackend()
 const keyboard = new KeyboardInput(settings.keyBindings)
 const mouse = new MouseInput()
+const gyro = new GyroInput()
+const mobile = new MobileErgonomics(root)
+const touch = new TouchControls(root, {
+  onMenuTap() {
+    keyboard.onEscapeKey?.()
+  },
+  onDeathConfirmTap() {
+    keyboard.onConfirmKey?.()
+  },
+  onGyroActivateTap() {
+    void gyro.requestPermission()
+  },
+  onGyroCalibrateTap() {
+    gyro.calibrate()
+  }
+})
+
+gyro.onPermissionChange = () => {
+  syncTouchConfig()
+  if (ui.hasOpenModal) ui.render()
+}
 
 let mpRoom: NetWarsRoom | null = null
 let mpSession: MultiplayerLoopSession | null = null
 let mpUi: MultiplayerUiState | null = null
 let hiddenSinceMs: number | null = null
+
+function syncTouchConfig(): void {
+  const touchEnabled = shouldShowTouchControls(settings.touchControlsMode)
+  touch.setConfig({
+    enabled: touchEnabled,
+    handedness: settings.touchHandedness,
+    sensitivity: settings.touchSensitivity,
+    deadzone: settings.touchDeadzone,
+    gyroEnabled: settings.gyroEnabled,
+    gyroPermission: gyro.permissionState
+  })
+}
 
 function applySettings(next: UserSettings): void {
   settings = next
@@ -58,6 +94,8 @@ function applySettings(next: UserSettings): void {
   keyboard.setBindings(settings.keyBindings)
   mouse.setMode(settings.controlMode)
   mouse.setSensitivity(settings.mouseSensitivity)
+  gyro.setConfig(settings.gyroEnabled, settings.gyroSensitivity, settings.gyroInvertedPitch)
+  syncTouchConfig()
   syncCaptureState()
 }
 
@@ -65,10 +103,16 @@ function syncCaptureState(): void {
   const inSpFlight = !mpUi && campaign.phase === 'playing' && !ui.hasOpenModal
   const inMpFlight = mpUi?.view === 'flight' && mpSession !== null && !ui.hasOpenModal
   const inFlight = inSpFlight || inMpFlight
+  const touchEnabled = shouldShowTouchControls(settings.touchControlsMode)
+
   keyboard.setFlightActive(inFlight)
-  mouse.setFlightActive(inFlight)
+  mouse.setFlightActive(inFlight && !touchEnabled)
+  touch.setFlightState(inFlight, inMpFlight, Boolean(mpSession?.world.spectator))
+  mobile.setFlightActive(inFlight)
   audio.setPaused(!mpUi && campaign.phase === 'paused')
-  ui.setPointerLockBanner(inFlight && settings.controlMode !== 'keyboard' && !mouse.isLocked)
+  ui.setPointerLockBanner(
+    inFlight && !touchEnabled && settings.controlMode !== 'keyboard' && !mouse.isLocked
+  )
 }
 
 function openMultiplayerSetup(prefill?: InviteParams, initialError?: string): void {
@@ -348,6 +392,12 @@ const ui = new GameUi(
     },
     onMpReturnToLobby() {
       returnToMultiplayerLobby()
+    },
+    onRequestGyroPermission() {
+      void gyro.requestPermission()
+    },
+    getGyroPermissionState() {
+      return gyro.permissionState
     }
   }
 )
@@ -359,6 +409,8 @@ const loop = new GameLoop(
   audio,
   keyboard,
   mouse,
+  touch,
+  gyro,
   () => settings,
   () => {
     syncCaptureState()

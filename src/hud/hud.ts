@@ -30,6 +30,8 @@ export interface HudRenderOptions {
   mouseEnabled: boolean
   mouseX: number
   mouseY: number
+  insetLeft?: number
+  insetRight?: number
   viewport: { x: number; y: number; width: number; height: number }
 }
 
@@ -39,6 +41,8 @@ export interface MpHudRenderOptions {
   mouseX: number
   mouseY: number
   roomName: string
+  insetLeft?: number
+  insetRight?: number
   viewport: { x: number; y: number; width: number; height: number }
 }
 
@@ -94,9 +98,11 @@ export class CockpitHud {
     const colFrame = ega(UI_COLORS_NORMAL.frame)
     const colInst = ega(UI_COLORS_NORMAL.instruments)
     const colHi = ega(UI_COLORS_NORMAL.highlight)
+    const inL = opts.insetLeft ?? 0
+    const inR = opts.insetRight ?? 0
 
     // Top-right Score & Status lines (always shown while not spectating)
-    this.drawScoreAndStatus(ctx, state, opts.level, vw, sx, sy, colInst, colHi, lineW)
+    this.drawScoreAndStatus(ctx, state, opts.level, vw - inR, sx, sy, colInst, colHi, lineW)
 
     if (state.player.shields <= 0) {
       this.drawDeathOverlay(ctx, state, vw, vh, sy, colInst, colHi)
@@ -133,15 +139,15 @@ export class CockpitHud {
     }
 
     // 3. Bottom-left V gauge (throttle) & S gauge (shields)
-    this.drawGauges(ctx, state, vh, sx, sy, colFrame, colHi, lineW)
+    this.drawGauges(ctx, state, vh, sx, sy, colFrame, colHi, lineW, inL)
 
     // 4. Top-left 3-axis velocity indicator (hidden in Lines mode per ch15-instruments.html L542)
     if (opts.graphicsMode !== 'lines') {
-      this.drawVelocityIndicator(ctx, state, sx, sy, colFrame, colHi, lineW)
+      this.drawVelocityIndicator(ctx, state, sx, sy, colFrame, colHi, lineW, inL)
     }
 
     // 5. Bottom-right Radar trapezoid + blips (clipped to radar area)
-    this.drawRadar(ctx, state, vw, vh, sx, sy, colFrame, lineW)
+    this.drawRadar(ctx, state, vw - inR, vh, sx, sy, colFrame, lineW)
 
     // 6. Upper-center timed message
     if (state.messageTimer > 0 && opts.activeMessage) {
@@ -184,9 +190,11 @@ export class CockpitHud {
     const colFrame = ega(UI_COLORS_NORMAL.frame)
     const colInst = ega(UI_COLORS_NORMAL.instruments)
     const colHi = ega(UI_COLORS_NORMAL.highlight)
+    const inL = opts.insetLeft ?? 0
+    const inR = opts.insetRight ?? 0
 
     // Top-right score / cloak / powerups / compact room scoreboard
-    this.drawMpStatus(ctx, state, opts, vw, sx, sy, colInst, colHi, lineW)
+    this.drawMpStatus(ctx, state, opts, vw - inR, sx, sy, colInst, colHi, lineW)
 
     if (!state.spectator && state.player.shields <= 0) {
       ctx.textAlign = 'center'
@@ -230,15 +238,15 @@ export class CockpitHud {
     }
 
     // Bottom-left V gauge (always) & S gauge (players only)
-    this.drawMpGauges(ctx, state, vh, sx, sy, colFrame, colHi, lineW)
+    this.drawMpGauges(ctx, state, vh, sx, sy, colFrame, colHi, lineW, inL)
 
     // Velocity indicator (Polygons mode only)
     if (opts.graphicsMode !== 'lines') {
-      this.drawVelocityIndicatorFromPlayer(ctx, state.player, sx, sy, colFrame, colHi, lineW)
+      this.drawVelocityIndicatorFromPlayer(ctx, state.player, sx, sy, colFrame, colHi, lineW, inL)
     }
 
     // Bottom-right MP Radar (peer ships in paired colors 10/10/9/9 + satellites in white 15)
-    this.drawMpRadar(ctx, state, vw, vh, sx, sy, colFrame, lineW)
+    this.drawMpRadar(ctx, state, vw - inR, vh, sx, sy, colFrame, lineW)
 
     // Timed message
     if (state.messageTimer > 0 && state.activeMessage) {
@@ -311,9 +319,10 @@ export class CockpitHud {
     sy: number,
     colFrame: string,
     colHi: string,
-    lineW: number
+    lineW: number,
+    insetLeft = 0
   ): void {
-    const padX = 16 * sx
+    const padX = insetLeft + 16 * sx
     const bottomY = vh - 12 * sy
     const topY = bottomY - 128 * sy
     const zeroY = topY + 72 * sy // throttle 0 mark (144..0 above, 0..-112 below)
@@ -368,9 +377,10 @@ export class CockpitHud {
     sy: number,
     colFrame: string,
     colHi: string,
-    lineW: number
+    lineW: number,
+    insetLeft = 0
   ): void {
-    const cx = 88 * sx
+    const cx = insetLeft + 88 * sx
     const cy = 75 * sy
 
     ctx.strokeStyle = colFrame
@@ -573,9 +583,10 @@ export class CockpitHud {
     sy: number,
     colFrame: string,
     colHi: string,
-    lineW: number
+    lineW: number,
+    insetLeft = 0
   ): void {
-    const padX = 16 * sx
+    const padX = insetLeft + 16 * sx
     const bottomY = vh - 12 * sy
     const topY = bottomY - 128 * sy
     const zeroY = topY + 72 * sy
@@ -628,9 +639,10 @@ export class CockpitHud {
     sy: number,
     colFrame: string,
     colHi: string,
-    lineW: number
+    lineW: number,
+    insetLeft = 0
   ): void {
-    const cx = 88 * sx
+    const cx = insetLeft + 88 * sx
     const cy = 75 * sy
     ctx.strokeStyle = colFrame
     ctx.lineWidth = lineW

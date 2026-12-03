@@ -141,7 +141,7 @@ export class MouseInput {
   }
 
   requestLock(): void {
-    if (!this.canvas || this.mode === 'keyboard') return
+    if (!this.canvas || !this.flightActive || this.mode === 'keyboard') return
     try {
       const res = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined
       if (res && typeof res.catch === 'function') {
@@ -177,7 +177,7 @@ export class MouseInput {
 
   getSteeringInput(): MouseSteeringInput {
     return {
-      enabled: this.mode !== 'keyboard',
+      enabled: this.flightActive && this.mode !== 'keyboard',
       mouseX: Math.round(this.x),
       mouseY: Math.round(this.y)
     }

@@ -10,8 +10,10 @@ import {
   MIN_START_LEVEL,
   type SinglePlayerCampaign
 } from '../app/campaign'
+import { isFullscreen, isFullscreenSupported, toggleFullscreen } from '../app/mobile'
 import { defaultSettings, type UserSettings } from '../app/settings'
 import type { KeyName } from '../core/types'
+import type { GyroPermissionState } from '../input/gyro'
 import { PAUSE_CODES } from '../input/keyboard'
 import type { SignalingMode } from '../net/invite'
 import type { RoomUiSnapshot } from '../net/room'
@@ -47,6 +49,9 @@ export interface UiCallbacks {
   onMpEnterFlight(): void
   onMpResumeFlight(): void
   onMpReturnToLobby(): void
+  // Mobile / Gyroscope callbacks
+  onRequestGyroPermission(): void
+  getGyroPermissionState(): GyroPermissionState
 }
 
 const KEY_LABELS: Record<KeyName, string> = {
@@ -851,6 +856,102 @@ export class GameUi {
     card.appendChild(
       rangeField('Volume', s.soundVolume, 0, 1, 0.05, (v) => update({ soundVolume: v }))
     )
+
+    // Mobile & Touch Controls
+    card.appendChild(el('div', 'nw-section-label', 'Mobile, Touch & Gyroscope'))
+    card.appendChild(
+      selectField(
+        'Touch Controls',
+        s.touchControlsMode,
+        [
+          ['auto', 'Auto (Phones & Tablets)'],
+          ['on', 'Always On'],
+          ['off', 'Off']
+        ],
+        (v) => update({ touchControlsMode: v as UserSettings['touchControlsMode'] })
+      )
+    )
+    card.appendChild(
+      selectField(
+        'Touch Layout',
+        s.touchHandedness,
+        [
+          ['left_stick', 'Left Stick · Right Fire'],
+          ['right_stick', 'Right Stick · Left Fire']
+        ],
+        (v) => update({ touchHandedness: v as UserSettings['touchHandedness'] })
+      )
+    )
+    card.appendChild(
+      rangeField('Touch Sensitivity', s.touchSensitivity, 0.4, 2.0, 0.1, (v) =>
+        update({ touchSensitivity: v })
+      )
+    )
+    card.appendChild(
+      rangeField('Stick Deadzone', s.touchDeadzone, 0.05, 0.3, 0.01, (v) =>
+        update({ touchDeadzone: v })
+      )
+    )
+
+    const gyroPerm = this.callbacks.getGyroPermissionState()
+    card.appendChild(
+      selectField(
+        'Gyroscope Steering',
+        s.gyroEnabled ? 'on' : 'off',
+        [
+          ['off', 'Off'],
+          ['on', gyroPerm === 'unsupported' ? 'On (Unsupported here)' : 'On (Tilt to Steer)']
+        ],
+        (v) => {
+          update({ gyroEnabled: v === 'on' })
+        }
+      )
+    )
+    if (s.gyroEnabled && gyroPerm === 'needs_gesture') {
+      const permBtn = el('button', 'nw-btn nw-btn-hi nw-btn-sm', 'GRANT GYROSCOPE PERMISSION')
+      permBtn.style.width = '100%'
+      permBtn.style.marginBottom = '10px'
+      permBtn.addEventListener('click', () => this.callbacks.onRequestGyroPermission())
+      card.appendChild(permBtn)
+    } else if (s.gyroEnabled && gyroPerm === 'denied') {
+      card.appendChild(
+        el(
+          'div',
+          'nw-notice',
+          'Gyroscope permission was denied by the browser. Re-enable Motion & Orientation Access in browser settings.'
+        )
+      )
+    }
+    card.appendChild(
+      rangeField('Gyro Sensitivity', s.gyroSensitivity, 0.4, 2.0, 0.1, (v) =>
+        update({ gyroSensitivity: v })
+      )
+    )
+    card.appendChild(
+      selectField(
+        'Gyro Pitch Axis',
+        s.gyroInvertedPitch ? 'inverted' : 'normal',
+        [
+          ['normal', 'Normal'],
+          ['inverted', 'Inverted']
+        ],
+        (v) => update({ gyroInvertedPitch: v === 'inverted' })
+      )
+    )
+    if (isFullscreenSupported()) {
+      const fsRow = el('div', 'nw-field')
+      fsRow.appendChild(el('span', '', 'Display'))
+      const fsBtn = el(
+        'button',
+        'nw-btn nw-btn-sm',
+        isFullscreen() ? 'EXIT FULLSCREEN' : 'ENTER FULLSCREEN'
+      )
+      fsBtn.addEventListener('click', () => {
+        void toggleFullscreen().then(() => this.render())
+      })
+      fsRow.appendChild(fsBtn)
+      card.appendChild(fsRow)
+    }
 
     // Multiplayer Network Settings
     card.appendChild(el('div', 'nw-section-label', 'Multiplayer & TURN'))

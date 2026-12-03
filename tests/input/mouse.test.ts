@@ -14,6 +14,10 @@ describe('MouseInput flight-box, scaling & Reversed Mouse', () => {
   it('parks at (316, 171) and clamps inside flight box', () => {
     const m = new MouseInput()
     m.setMode('mouse_normal')
+    // Disabled when not in active flight (e.g. when touch controls are active)
+    expect(m.getSteeringInput().enabled).toBe(false)
+
+    m.setFlightActive(true)
     expect(m.getSteeringInput()).toEqual({
       enabled: true,
       mouseX: MOUSE_PARK_X,
@@ -38,6 +42,7 @@ describe('MouseInput flight-box, scaling & Reversed Mouse', () => {
   it('scales delta by MOUSE_BASE_SCALE * sensitivity and inverts Y in mouse_reversed mode', () => {
     const m = new MouseInput()
     m.setMode('mouse_reversed')
+    m.setFlightActive(true)
     m.setSensitivity(2.0)
     m.applyDelta(100, 100)
     const expectedDelta = Math.round(100 * MOUSE_BASE_SCALE * 2.0)

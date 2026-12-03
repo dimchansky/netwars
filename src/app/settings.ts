@@ -7,6 +7,9 @@ import type { ControlMode } from '../input/mouse'
 import type { GraphicsMode } from '../render/meshes'
 import type { FramingMode } from '../render/renderer'
 
+export type TouchControlsMode = 'auto' | 'on' | 'off'
+export type TouchHandedness = 'left_stick' | 'right_stick'
+
 export interface UserSettings {
   controlMode: ControlMode
   mouseSensitivity: number
@@ -18,6 +21,14 @@ export interface UserSettings {
   playerName: string
   turnBrokerUrl: string
   turnAccessKey: string
+  // Phase 4: Mobile touch & gyroscope controls
+  touchControlsMode: TouchControlsMode
+  touchHandedness: TouchHandedness
+  touchSensitivity: number
+  touchDeadzone: number
+  gyroEnabled: boolean
+  gyroSensitivity: number
+  gyroInvertedPitch: boolean
 }
 
 const STORAGE_KEY = 'netwars.settings.v1'
@@ -33,7 +44,14 @@ export function defaultSettings(): UserSettings {
     keyBindings: structuredClone(DEFAULT_KEY_BINDINGS),
     playerName: 'Pilot',
     turnBrokerUrl: '',
-    turnAccessKey: ''
+    turnAccessKey: '',
+    touchControlsMode: 'auto',
+    touchHandedness: 'left_stick',
+    touchSensitivity: 1.0,
+    touchDeadzone: 0.12,
+    gyroEnabled: false,
+    gyroSensitivity: 1.0,
+    gyroInvertedPitch: false
   }
 }
 
@@ -67,7 +85,28 @@ export function loadSettings(): UserSettings {
           ? parsed.playerName.trim().slice(0, 16)
           : defaults.playerName,
       turnBrokerUrl: typeof parsed.turnBrokerUrl === 'string' ? parsed.turnBrokerUrl.trim() : '',
-      turnAccessKey: typeof parsed.turnAccessKey === 'string' ? parsed.turnAccessKey.trim() : ''
+      turnAccessKey: typeof parsed.turnAccessKey === 'string' ? parsed.turnAccessKey.trim() : '',
+      touchControlsMode:
+        parsed.touchControlsMode === 'on' || parsed.touchControlsMode === 'off'
+          ? parsed.touchControlsMode
+          : 'auto',
+      touchHandedness:
+        parsed.touchHandedness === 'right_stick' ? 'right_stick' : 'left_stick',
+      touchSensitivity:
+        typeof parsed.touchSensitivity === 'number' && Number.isFinite(parsed.touchSensitivity)
+          ? Math.max(0.4, Math.min(2.0, parsed.touchSensitivity))
+          : defaults.touchSensitivity,
+      touchDeadzone:
+        typeof parsed.touchDeadzone === 'number' && Number.isFinite(parsed.touchDeadzone)
+          ? Math.max(0.05, Math.min(0.3, parsed.touchDeadzone))
+          : defaults.touchDeadzone,
+      gyroEnabled: typeof parsed.gyroEnabled === 'boolean' ? parsed.gyroEnabled : false,
+      gyroSensitivity:
+        typeof parsed.gyroSensitivity === 'number' && Number.isFinite(parsed.gyroSensitivity)
+          ? Math.max(0.4, Math.min(2.0, parsed.gyroSensitivity))
+          : defaults.gyroSensitivity,
+      gyroInvertedPitch:
+        typeof parsed.gyroInvertedPitch === 'boolean' ? parsed.gyroInvertedPitch : false
     }
   } catch {
     return defaults
