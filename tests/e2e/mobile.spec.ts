@@ -123,4 +123,72 @@ test.describe('Mobile UX & Touch Controls', () => {
     await expect(page.getByText(/WebGL context lost/i)).toBeHidden()
     await context.close()
   })
+
+  test('renders tabbed Settings cleanly on 844x390 landscape and 390x844 portrait with Network input persistence', async ({
+    browser
+  }) => {
+    // 1. Mobile landscape 844x390
+    const ctxLand = await browser.newContext({
+      viewport: { width: 844, height: 390 },
+      isMobile: true,
+      hasTouch: true
+    })
+    const page = await ctxLand.newPage()
+    await page.goto('/')
+    await page.getByRole('button', { name: /SETTINGS/i }).click()
+
+    // DONE button is visible inside the 390px viewport without scrolling
+    const doneBtn = page.getByTestId('settings-done-btn')
+    await expect(doneBtn).toBeVisible()
+    const doneBox = await doneBtn.boundingBox()
+    expect(doneBox).not.toBeNull()
+    expect(doneBox!.y + doneBox!.height).toBeLessThanOrEqual(390)
+
+    // Switch to Controls: 2-column grid has no horizontal overflow and switching tabs cancels listeningKey
+    await page.getByTestId('settings-tab-controls').click()
+    await page.getByTestId('keybind-fire').click()
+    await expect(page.getByTestId('keybind-fire')).toHaveText('Press a key...')
+    const hasOverflow = await page
+      .locator('.nw-settings-body')
+      .evaluate((el) => el.scrollWidth > el.clientWidth + 1)
+    expect(hasOverflow).toBe(false)
+
+    // Switch to Mobile: cancels listeningKey, shows Touch & Gyroscope
+    await page.getByTestId('settings-tab-mobile').click()
+    await expect(page.getByText('Touch Controls')).toBeVisible()
+    await expect(page.getByText('Gyroscope Steering')).toBeVisible()
+
+    // Switching back to Controls confirms listeningKey was cancelled
+    await page.getByTestId('settings-tab-controls').click()
+    await expect(page.getByTestId('keybind-fire')).not.toHaveText('Press a key...')
+
+    // Switch to Network: type callsign and immediately click DONE without blurring -> persists!
+    await page.getByTestId('settings-tab-network').click()
+    const callsign = page.getByTestId('settings-callsign')
+    await callsign.fill('Viper99')
+    await doneBtn.click()
+
+    await page.getByRole('button', { name: /SETTINGS/i }).click()
+    await page.getByTestId('settings-tab-network').click()
+    await expect(page.getByTestId('settings-callsign')).toHaveValue('Viper99')
+    await ctxLand.close()
+
+    // 2. Mobile portrait 390x844: all 4 tabs stay on a single row with zero horizontal overflow
+    const ctxPort = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true
+    })
+    const pPort = await ctxPort.newPage()
+    await pPort.goto('/')
+    await pPort.getByRole('button', { name: /SETTINGS/i }).click()
+
+    const b0 = await pPort.getByTestId('settings-tab-general').boundingBox()
+    const b3 = await pPort.getByTestId('settings-tab-network').boundingBox()
+    expect(b0).not.toBeNull()
+    expect(b3).not.toBeNull()
+    expect(Math.abs(b0!.y - b3!.y)).toBeLessThanOrEqual(2)
+    expect(b3!.x + b3!.width).toBeLessThanOrEqual(390)
+    await ctxPort.close()
+  })
 })

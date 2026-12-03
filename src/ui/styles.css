@@ -591,6 +591,99 @@ body,
   cursor: pointer;
 }
 
+/* Tabbed Settings dialog */
+.nw-card-settings {
+  width: min(620px, 94vw);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.nw-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+.nw-tab {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--nw-muted);
+  font-family: var(--nw-font-mono);
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 8px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  text-align: center;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.nw-tab:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--nw-text);
+}
+
+.nw-tab.active {
+  border-color: var(--nw-hi);
+  background: rgba(85, 255, 85, 0.16);
+  color: var(--nw-hi);
+}
+
+.nw-settings-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 2px;
+}
+
+.nw-settings-footer {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  flex-shrink: 0;
+}
+
+.nw-keybind-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+
+.nw-keybind-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nw-keybind-label {
+  font-size: 0.78rem;
+  color: var(--nw-muted);
+}
+
+.nw-keybind-btn {
+  padding: 6px 8px;
+  font-size: 0.75rem;
+  white-space: normal;
+  word-break: break-word;
+  text-align: left;
+  width: 100%;
+}
+
 @media (max-width: 600px) {
   .nw-card {
     padding: 18px 16px;
@@ -606,16 +699,27 @@ body,
   .nw-field input[type='range'] {
     width: 100%;
   }
+  .nw-tab {
+    font-size: 0.72rem;
+    padding: 7px 2px;
+  }
+  .nw-keybind-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-height: 500px) {
   .nw-card {
-    padding: 14px 18px;
+    padding: 12px 16px;
     max-height: 94vh;
     max-height: 94dvh;
   }
   .nw-title {
     font-size: 1.6rem;
+  }
+  .nw-heading {
+    font-size: 1.05rem;
+    margin-bottom: 8px;
   }
   .nw-subtitle {
     margin-bottom: 10px;
@@ -623,5 +727,16 @@ body,
   .nw-btn {
     padding: 8px 12px;
     font-size: 0.86rem;
+  }
+  .nw-tabs {
+    margin-bottom: 8px;
+  }
+  .nw-tab {
+    padding: 6px 4px;
+    font-size: 0.76rem;
+  }
+  .nw-settings-footer {
+    margin-top: 8px;
+    padding-top: 8px;
   }
 }

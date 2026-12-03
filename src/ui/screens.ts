@@ -25,6 +25,14 @@ import type { SignalingMode } from '../net/invite'
 import type { RoomUiSnapshot } from '../net/room'
 
 export type ModalView = 'none' | 'settings' | 'high_scores' | 'controls'
+type SettingsTab = 'general' | 'controls' | 'mobile' | 'network'
+
+const SETTINGS_TABS: readonly { id: SettingsTab; label: string }[] = [
+  { id: 'general', label: 'General' },
+  { id: 'controls', label: 'Controls' },
+  { id: 'mobile', label: 'Mobile' },
+  { id: 'network', label: 'Network' }
+]
 
 export interface MultiplayerUiState {
   view: 'lobby' | 'flight' | 'flight_menu'
@@ -80,6 +88,9 @@ export class GameUi {
   private readonly banner: HTMLDivElement
   private startLevel = 1
   private modal: ModalView = 'none'
+  private settingsTab: SettingsTab = 'general'
+  private settingsScrollTop = 0
+  private flushPendingInputs: (() => void) | null = null
   private listeningKey: KeyName | null = null
   private copiedFeedback = false
   private pointerLockBanner = false
@@ -150,12 +161,17 @@ export class GameUi {
   openModal(modal: ModalView): void {
     this.modal = modal
     this.listeningKey = null
+    this.settingsScrollTop = 0
+    this.flushPendingInputs = null
     this.render()
   }
 
   closeModal(): void {
+    this.flushPendingInputs?.()
+    this.flushPendingInputs = null
     this.modal = 'none'
     this.listeningKey = null
+    this.settingsScrollTop = 0
     this.render()
   }
 
@@ -164,7 +180,14 @@ export class GameUi {
   }
 
   render(): void {
+    if (this.modal === 'settings') {
+      const prevBody = this.root.querySelector<HTMLElement>('.nw-settings-body')
+      if (prevBody && prevBody.dataset.tab === this.settingsTab) {
+        this.settingsScrollTop = prevBody.scrollTop
+      }
+    }
     this.root.innerHTML = ''
+    this.flushPendingInputs = null
 
     if (this.modal === 'settings') {
       this.root.className = 'nw-overlay-root active'
@@ -815,7 +838,7 @@ export class GameUi {
 
   private renderSettings(): void {
     const s = this.getSettings()
-    const card = el('div', 'nw-card')
+    const card = el('div', 'nw-card nw-card-settings')
     card.appendChild(el('h2', 'nw-heading', 'SETTINGS'))
 
     const update = (patch: Partial<UserSettings>): void => {
@@ -823,201 +846,274 @@ export class GameUi {
       this.render()
     }
 
-    card.appendChild(
-      selectField(
-        'Steering Control',
-        s.controlMode,
-        [
-          ['keyboard', 'Keyboard'],
-          ['mouse_normal', 'Normal Mouse (Pointer Lock)'],
-          ['mouse_reversed', 'Reversed Mouse (Pointer Lock)']
-        ],
-        (v) => update({ controlMode: v as UserSettings['controlMode'] })
-      )
-    )
+    const switchTab = (next: SettingsTab, focusNew = false): void => {
+      if (this.settingsTab === next) return
+      this.flushPendingInputs?.()
+      this.flushPendingInputs = null
+      this.listeningKey = null
+      this.settingsTab = next
+      this.settingsScrollTop = 0
+      this.render()
+      if (focusNew) {
+        const btn = this.root.querySelector<HTMLButtonElement>(`#nw-tab-${next}`)
+        btn?.focus()
+      }
+    }
 
-    card.appendChild(
-      rangeField('Mouse Sensitivity', s.mouseSensitivity, 0.3, 2.5, 0.1, (v) =>
-        update({ mouseSensitivity: v })
-      )
-    )
-
-    card.appendChild(
-      selectField(
-        'Graphics Mode',
-        s.graphicsMode,
-        [
-          ['polygons', 'Polygons (Classic EGA)'],
-          ['lines', 'Lines (Wireframe)']
-        ],
-        (v) => update({ graphicsMode: v as UserSettings['graphicsMode'] })
-      )
-    )
-
-    card.appendChild(
-      selectField(
-        'Viewport Framing',
-        s.framingMode,
-        [
-          ['widescreen', 'Widescreen (Full Viewport)'],
-          ['4:3', 'Classic 4:3']
-        ],
-        (v) => update({ framingMode: v as UserSettings['framingMode'] })
-      )
-    )
-
-    card.appendChild(
-      selectField(
-        'Sound',
-        s.soundEnabled ? 'on' : 'off',
-        [
-          ['on', 'PC Speaker (Web Audio)'],
-          ['off', 'Off']
-        ],
-        (v) => update({ soundEnabled: v === 'on' })
-      )
-    )
-
-    card.appendChild(
-      rangeField('Volume', s.soundVolume, 0, 1, 0.05, (v) => update({ soundVolume: v }))
-    )
-
-    // Mobile & Touch Controls
-    card.appendChild(el('div', 'nw-section-label', 'Mobile, Touch & Gyroscope'))
-    card.appendChild(
-      selectField(
-        'Touch Controls',
-        s.touchControlsMode,
-        [
-          ['auto', 'Auto (Phones & Tablets)'],
-          ['on', 'Always On'],
-          ['off', 'Off']
-        ],
-        (v) => update({ touchControlsMode: v as UserSettings['touchControlsMode'] })
-      )
-    )
-    card.appendChild(
-      selectField(
-        'Touch Layout',
-        s.touchHandedness,
-        [
-          ['left_stick', 'Left Stick · Right Fire'],
-          ['right_stick', 'Right Stick · Left Fire']
-        ],
-        (v) => update({ touchHandedness: v as UserSettings['touchHandedness'] })
-      )
-    )
-    card.appendChild(
-      rangeField('Touch Sensitivity', s.touchSensitivity, 0.4, 2.0, 0.1, (v) =>
-        update({ touchSensitivity: v })
-      )
-    )
-    card.appendChild(
-      rangeField('Stick Deadzone', s.touchDeadzone, 0.05, 0.3, 0.01, (v) =>
-        update({ touchDeadzone: v })
-      )
-    )
-
-    const gyroPerm = this.callbacks.getGyroPermissionState()
-    card.appendChild(
-      selectField(
-        'Gyroscope Steering',
-        s.gyroEnabled ? 'on' : 'off',
-        [
-          ['off', 'Off'],
-          ['on', gyroPerm === 'unsupported' ? 'On (Unsupported here)' : 'On (Tilt to Steer)']
-        ],
-        (v) => {
-          update({ gyroEnabled: v === 'on' })
+    // 4-column tab bar (single row at both 390x844 portrait and 844x390 landscape)
+    const tabList = el('div', 'nw-tabs')
+    tabList.setAttribute('role', 'tablist')
+    for (let i = 0; i < SETTINGS_TABS.length; i++) {
+      const tab = SETTINGS_TABS[i]!
+      const active = this.settingsTab === tab.id
+      const btn = el('button', `nw-tab${active ? ' active' : ''}`, tab.label)
+      btn.type = 'button'
+      btn.id = `nw-tab-${tab.id}`
+      btn.dataset.testid = `settings-tab-${tab.id}`
+      btn.setAttribute('role', 'tab')
+      btn.setAttribute('aria-selected', String(active))
+      btn.setAttribute('aria-controls', 'nw-settings-panel')
+      btn.tabIndex = active ? 0 : -1
+      btn.addEventListener('click', () => switchTab(tab.id))
+      btn.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight') {
+          e.preventDefault()
+          const next = SETTINGS_TABS[(i + 1) % SETTINGS_TABS.length]!
+          switchTab(next.id, true)
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault()
+          const prev = SETTINGS_TABS[(i - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length]!
+          switchTab(prev.id, true)
         }
-      )
-    )
-    if (s.gyroEnabled && gyroPerm === 'needs_gesture') {
-      const permBtn = el('button', 'nw-btn nw-btn-hi nw-btn-sm', 'GRANT GYROSCOPE PERMISSION')
-      permBtn.style.width = '100%'
-      permBtn.style.marginBottom = '10px'
-      permBtn.addEventListener('click', () => this.callbacks.onRequestGyroPermission())
-      card.appendChild(permBtn)
-    } else if (s.gyroEnabled && gyroPerm === 'denied') {
-      card.appendChild(
-        el(
-          'div',
-          'nw-notice',
-          'Gyroscope permission was denied by the browser. Re-enable Motion & Orientation Access in browser settings.'
-        )
-      )
-    }
-    card.appendChild(
-      rangeField('Gyro Sensitivity', s.gyroSensitivity, 0.4, 2.0, 0.1, (v) =>
-        update({ gyroSensitivity: v })
-      )
-    )
-    card.appendChild(
-      selectField(
-        'Gyro Pitch Axis (Vertical)',
-        s.gyroInvertedPitch ? 'inverted' : 'normal',
-        [
-          ['normal', 'Normal'],
-          ['inverted', 'Inverted']
-        ],
-        (v) => update({ gyroInvertedPitch: v === 'inverted' })
-      )
-    )
-    card.appendChild(
-      selectField(
-        'Gyro Yaw Axis (Horizontal)',
-        s.gyroInvertedYaw ? 'inverted' : 'normal',
-        [
-          ['normal', 'Normal'],
-          ['inverted', 'Inverted']
-        ],
-        (v) => update({ gyroInvertedYaw: v === 'inverted' })
-      )
-    )
-    if (isFullscreenSupported()) {
-      const fsRow = el('div', 'nw-field')
-      fsRow.appendChild(el('span', '', 'Display'))
-      const fsBtn = el(
-        'button',
-        'nw-btn nw-btn-sm',
-        isFullscreen() ? 'EXIT FULLSCREEN' : 'ENTER FULLSCREEN'
-      )
-      fsBtn.addEventListener('click', () => {
-        void toggleFullscreen().then(() => this.render())
       })
-      fsRow.appendChild(fsBtn)
-      card.appendChild(fsRow)
-    } else if (isTouchDeviceDefault() && !isStandalonePwa()) {
-      card.appendChild(
-        el(
-          'p',
-          'nw-hint',
-          'Tip: On iPhone Safari, tap Share → Add to Home Screen to launch NetWars in true fullscreen mode.'
+      tabList.appendChild(btn)
+    }
+    card.appendChild(tabList)
+
+    // Scrollable middle panel
+    const body = el('div', 'nw-settings-body')
+    body.id = 'nw-settings-panel'
+    body.dataset.tab = this.settingsTab
+    body.setAttribute('role', 'tabpanel')
+    body.setAttribute('aria-labelledby', `nw-tab-${this.settingsTab}`)
+
+    if (this.settingsTab === 'general') {
+      body.appendChild(
+        selectField(
+          'Graphics Mode',
+          s.graphicsMode,
+          [
+            ['polygons', 'Polygons (Classic EGA)'],
+            ['lines', 'Lines (Wireframe)']
+          ],
+          (v) => update({ graphicsMode: v as UserSettings['graphicsMode'] })
         )
       )
-    }
+      body.appendChild(
+        selectField(
+          'Viewport Framing',
+          s.framingMode,
+          [
+            ['widescreen', 'Widescreen (Full Viewport)'],
+            ['4:3', 'Classic 4:3']
+          ],
+          (v) => update({ framingMode: v as UserSettings['framingMode'] })
+        )
+      )
+      if (isFullscreenSupported()) {
+        const fsRow = el('div', 'nw-field')
+        fsRow.appendChild(el('span', '', 'Display'))
+        const fsBtn = el(
+          'button',
+          'nw-btn nw-btn-sm',
+          isFullscreen() ? 'EXIT FULLSCREEN' : 'ENTER FULLSCREEN'
+        )
+        fsBtn.type = 'button'
+        fsBtn.addEventListener('click', () => {
+          void toggleFullscreen().then(() => this.render())
+        })
+        fsRow.appendChild(fsBtn)
+        body.appendChild(fsRow)
+      } else if (isTouchDeviceDefault() && !isStandalonePwa()) {
+        body.appendChild(
+          el(
+            'p',
+            'nw-hint',
+            'Tip: On iPhone Safari, tap Share → Add to Home Screen to launch NetWars in true fullscreen mode.'
+          )
+        )
+      }
+      body.appendChild(
+        selectField(
+          'Sound',
+          s.soundEnabled ? 'on' : 'off',
+          [
+            ['on', 'PC Speaker (Web Audio)'],
+            ['off', 'Off']
+          ],
+          (v) => update({ soundEnabled: v === 'on' })
+        )
+      )
+      body.appendChild(
+        rangeField('Volume', s.soundVolume, 0, 1, 0.05, (v) => update({ soundVolume: v }))
+      )
+    } else if (this.settingsTab === 'controls') {
+      body.appendChild(
+        selectField(
+          'Steering Control',
+          s.controlMode,
+          [
+            ['keyboard', 'Keyboard'],
+            ['mouse_normal', 'Normal Mouse (Pointer Lock)'],
+            ['mouse_reversed', 'Reversed Mouse (Pointer Lock)']
+          ],
+          (v) => update({ controlMode: v as UserSettings['controlMode'] })
+        )
+      )
+      body.appendChild(
+        rangeField('Mouse Sensitivity', s.mouseSensitivity, 0.3, 2.5, 0.1, (v) =>
+          update({ mouseSensitivity: v })
+        )
+      )
 
-    // Multiplayer Network Settings
-    card.appendChild(el('div', 'nw-section-label', 'Multiplayer & TURN'))
-    card.appendChild(
-      textField('Pilot Callsign', s.playerName, 'Pilot', (v) =>
+      const keyHeading = el('div', 'nw-section-label', 'Key Bindings (click to rebind, ESC to cancel)')
+      body.appendChild(keyHeading)
+
+      const keyGrid = el('div', 'nw-keybind-grid')
+      for (const action of Object.keys(KEY_LABELS) as KeyName[]) {
+        const item = el('div', 'nw-keybind-item')
+        item.appendChild(el('span', 'nw-keybind-label', KEY_LABELS[action]))
+        const isListening = this.listeningKey === action
+        const btn = el(
+          'button',
+          `nw-btn nw-keybind-btn${isListening ? ' nw-btn-hi' : ''}`,
+          isListening ? 'Press a key...' : s.keyBindings[action].join(', ')
+        )
+        btn.type = 'button'
+        btn.dataset.testid = `keybind-${action}`
+        btn.addEventListener('click', () => {
+          this.listeningKey = action
+          this.render()
+        })
+        item.appendChild(btn)
+        keyGrid.appendChild(item)
+      }
+      body.appendChild(keyGrid)
+    } else if (this.settingsTab === 'mobile') {
+      body.appendChild(
+        selectField(
+          'Touch Controls',
+          s.touchControlsMode,
+          [
+            ['auto', 'Auto (Phones & Tablets)'],
+            ['on', 'Always On'],
+            ['off', 'Off']
+          ],
+          (v) => update({ touchControlsMode: v as UserSettings['touchControlsMode'] })
+        )
+      )
+      body.appendChild(
+        selectField(
+          'Touch Layout',
+          s.touchHandedness,
+          [
+            ['left_stick', 'Left Stick · Right Fire'],
+            ['right_stick', 'Right Stick · Left Fire']
+          ],
+          (v) => update({ touchHandedness: v as UserSettings['touchHandedness'] })
+        )
+      )
+      body.appendChild(
+        rangeField('Touch Sensitivity', s.touchSensitivity, 0.4, 2.0, 0.1, (v) =>
+          update({ touchSensitivity: v })
+        )
+      )
+      body.appendChild(
+        rangeField('Stick Deadzone', s.touchDeadzone, 0.05, 0.3, 0.01, (v) =>
+          update({ touchDeadzone: v })
+        )
+      )
+
+      const gyroPerm = this.callbacks.getGyroPermissionState()
+      body.appendChild(
+        selectField(
+          'Gyroscope Steering',
+          s.gyroEnabled ? 'on' : 'off',
+          [
+            ['off', 'Off'],
+            ['on', gyroPerm === 'unsupported' ? 'On (Unsupported here)' : 'On (Tilt to Steer)']
+          ],
+          (v) => update({ gyroEnabled: v === 'on' })
+        )
+      )
+      if (s.gyroEnabled) {
+        if (gyroPerm === 'needs_gesture') {
+          const permBtn = el('button', 'nw-btn nw-btn-hi nw-btn-sm', 'GRANT GYROSCOPE PERMISSION')
+          permBtn.type = 'button'
+          permBtn.style.width = '100%'
+          permBtn.style.marginBottom = '10px'
+          permBtn.addEventListener('click', () => this.callbacks.onRequestGyroPermission())
+          body.appendChild(permBtn)
+        } else if (gyroPerm === 'denied') {
+          body.appendChild(
+            el(
+              'div',
+              'nw-notice',
+              'Gyroscope permission was denied by the browser. Re-enable Motion & Orientation Access in browser settings.'
+            )
+          )
+        }
+        body.appendChild(
+          rangeField('Gyro Sensitivity', s.gyroSensitivity, 0.4, 2.0, 0.1, (v) =>
+            update({ gyroSensitivity: v })
+          )
+        )
+        body.appendChild(
+          selectField(
+            'Gyro Pitch Axis (Vertical)',
+            s.gyroInvertedPitch ? 'inverted' : 'normal',
+            [
+              ['normal', 'Normal'],
+              ['inverted', 'Inverted']
+            ],
+            (v) => update({ gyroInvertedPitch: v === 'inverted' })
+          )
+        )
+        body.appendChild(
+          selectField(
+            'Gyro Yaw Axis (Horizontal)',
+            s.gyroInvertedYaw ? 'inverted' : 'normal',
+            [
+              ['normal', 'Normal'],
+              ['inverted', 'Inverted']
+            ],
+            (v) => update({ gyroInvertedYaw: v === 'inverted' })
+          )
+        )
+      }
+    } else if (this.settingsTab === 'network') {
+      const nameField = textField('Pilot Callsign', s.playerName, 'Pilot', (v) =>
         this.callbacks.onUpdateSettings({
           ...this.getSettings(),
           playerName: v.trim().slice(0, 16) || 'Pilot'
         })
       )
-    )
-    card.appendChild(
-      textField('TURN Broker URL', s.turnBrokerUrl, 'https://...', (v) =>
+      const nameInp = nameField.querySelector('input')!
+      nameInp.dataset.testid = 'settings-callsign'
+      body.appendChild(nameField)
+
+      const urlField = textField('TURN Broker URL', s.turnBrokerUrl, 'https://...', (v) =>
         this.callbacks.onUpdateSettings({
           ...this.getSettings(),
           turnBrokerUrl: v.trim()
         })
       )
-    )
-    card.appendChild(
-      textField(
-        'TURN Access Key',
+      const urlInp = urlField.querySelector('input')!
+      urlInp.dataset.testid = 'settings-turn-url'
+      body.appendChild(urlField)
+
+      const keyField = textField(
+        'TURN API Key',
         s.turnAccessKey,
         'Optional Bearer token',
         (v) =>
@@ -1027,45 +1123,44 @@ export class GameUi {
           }),
         'password'
       )
-    )
+      const keyInp = keyField.querySelector('input')!
+      keyInp.dataset.testid = 'settings-turn-key'
+      body.appendChild(keyField)
 
-    const keyHeading = el('div', 'nw-hint', 'Key Bindings (click to rebind, ESC to cancel)')
-    keyHeading.style.marginBottom = '8px'
-    card.appendChild(keyHeading)
-
-    for (const action of Object.keys(KEY_LABELS) as KeyName[]) {
-      const row = el('div', 'nw-field')
-      row.appendChild(el('span', '', KEY_LABELS[action]))
-      const isListening = this.listeningKey === action
-      const btn = el(
-        'button',
-        `nw-btn${isListening ? ' nw-btn-hi' : ''}`,
-        isListening ? 'Press a key...' : s.keyBindings[action].join(', ')
-      )
-      btn.style.padding = '5px 10px'
-      btn.style.fontSize = '0.8rem'
-      btn.addEventListener('click', () => {
-        this.listeningKey = action
-        this.render()
-      })
-      row.appendChild(btn)
-      card.appendChild(row)
+      // Flush explicitly before tab switch or DONE (handles iOS/macOS Safari button-click blur quirk)
+      this.flushPendingInputs = () => {
+        this.callbacks.onUpdateSettings({
+          ...this.getSettings(),
+          playerName: nameInp.value.trim().slice(0, 16) || 'Pilot',
+          turnBrokerUrl: urlInp.value.trim(),
+          turnAccessKey: keyInp.value.trim()
+        })
+      }
     }
 
-    const footer = el('div', 'nw-row')
-    footer.style.marginTop = '16px'
+    card.appendChild(body)
+
+    // Fixed footer (always visible without scrolling)
+    const footer = el('div', 'nw-settings-footer')
     const resetBtn = el('button', 'nw-btn', 'RESET DEFAULTS')
+    resetBtn.type = 'button'
     resetBtn.addEventListener('click', () => {
+      // Discard pending input flush so stale text fields don't overwrite defaults
+      this.flushPendingInputs = null
+      this.listeningKey = null
       this.callbacks.onUpdateSettings(defaultSettings())
       this.render()
     })
     const doneBtn = el('button', 'nw-btn nw-btn-hi', 'DONE')
+    doneBtn.type = 'button'
+    doneBtn.dataset.testid = 'settings-done-btn'
     doneBtn.addEventListener('click', () => this.closeModal())
     footer.appendChild(resetBtn)
     footer.appendChild(doneBtn)
     card.appendChild(footer)
 
     this.root.appendChild(card)
+    body.scrollTop = this.settingsScrollTop
   }
 }
 
@@ -1135,6 +1230,7 @@ function textField(
   inp.type = type
   inp.value = value
   inp.placeholder = placeholder
+  inp.addEventListener('input', () => onChange(inp.value))
   inp.addEventListener('change', () => onChange(inp.value))
   row.appendChild(inp)
   return row
