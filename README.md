@@ -1,5 +1,10 @@
 # NetWars — Browser Edition
 
+[![CI](https://github.com/dimchansky/netwars/actions/workflows/ci.yml/badge.svg)](https://github.com/dimchansky/netwars/actions/workflows/ci.yml)
+[![Deploy to GitHub Pages](https://github.com/dimchansky/netwars/actions/workflows/deploy.yml/badge.svg)](https://github.com/dimchansky/netwars/actions/workflows/deploy.yml)
+
+**Play Live:** https://dimchansky.github.io/netwars/
+
 A faithful, high-resolution browser reimplementation of **NetWars 2.06 (Novell, 1993)** built with TypeScript, Three.js, Web Audio, and serverless WebRTC P2P multiplayer via [`@dimchansky/meshpost`](https://www.npmjs.com/package/@dimchansky/meshpost).
 
 Play single-player or cross-platform P2P dogfights (desktop + mobile in the same room) directly from any static host or GitHub Pages — no game server required.
