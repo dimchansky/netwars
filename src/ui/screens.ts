@@ -1,7 +1,8 @@
 /**
- * Modern HTML/CSS UI overlays for single-player NetWars.
+ * Modern HTML/CSS UI overlays for NetWars (Single-Player + P2P Multiplayer).
  * Screens: Title, Settings, High Scores, Controls Help, Level Intro,
- * Pause, Level Complete, and High Score Initials Entry.
+ * Pause, Level Complete, High Score Initials Entry, Multiplayer Lobby,
+ * and Multiplayer In-Flight Menu.
  */
 
 import {
@@ -12,17 +13,40 @@ import {
 import { defaultSettings, type UserSettings } from '../app/settings'
 import type { KeyName } from '../core/types'
 import { PAUSE_CODES } from '../input/keyboard'
+import type { SignalingMode } from '../net/invite'
+import type { RoomUiSnapshot } from '../net/room'
 
 export type ModalView = 'none' | 'settings' | 'high_scores' | 'controls'
 
+export interface MultiplayerUiState {
+  view: 'lobby' | 'flight' | 'flight_menu'
+  snapshot: RoomUiSnapshot | null
+  connecting: boolean
+  error: string | null
+  inviteUrl: string
+  draftRoom: string
+  draftMode: SignalingMode
+}
+
 export interface UiCallbacks {
   onStartGame(startLevel: number): void
+  onOpenMultiplayer(): void
   onBeginFlight(): void
   onResume(): void
   onAbandon(): void
   onNextLevel(): void
   onSubmitHighScore(initials: string): void
   onUpdateSettings(next: UserSettings): void
+  // Multiplayer lobby & flight callbacks
+  onMpJoinRoom(room: string, mode: SignalingMode): void
+  onMpLeaveRoom(): void
+  onMpSetPlayerName(name: string): void
+  onMpClaimSlot(slot: number): void
+  onMpReleaseToLobby(): void
+  onMpStartSpectating(): void
+  onMpEnterFlight(): void
+  onMpResumeFlight(): void
+  onMpReturnToLobby(): void
 }
 
 const KEY_LABELS: Record<KeyName, string> = {
@@ -33,10 +57,12 @@ const KEY_LABELS: Record<KeyName, string> = {
   shift: 'Accelerate',
   ctrl: 'Decelerate',
   fire: 'Fire Laser',
-  missile: 'Launch Missile',
+  missile: 'Launch Missile / Cloak',
   zoom_in: 'Radar Zoom In',
   zoom_out: 'Radar Zoom Out'
 }
+
+const SLOT_COLORS = ['#55ff55', '#22aa22', '#5555ff', '#2244aa']
 
 export class GameUi {
   private readonly root: HTMLDivElement
@@ -44,12 +70,14 @@ export class GameUi {
   private startLevel = 1
   private modal: ModalView = 'none'
   private listeningKey: KeyName | null = null
+  private copiedFeedback = false
   private readonly handleRemapKey: (e: KeyboardEvent) => void
 
   constructor(
     container: HTMLElement,
     private readonly campaign: SinglePlayerCampaign,
     private readonly getSettings: () => UserSettings,
+    private readonly getMpState: () => MultiplayerUiState | null,
     private readonly callbacks: UiCallbacks
   ) {
     this.root = document.createElement('div')
@@ -71,7 +99,6 @@ export class GameUi {
         return
       }
       if (PAUSE_CODES.has(e.code)) {
-        // Reserve F2 / P for pause so bindings never conflict with pause handling
         return
       }
       const settings = structuredClone(this.getSettings())
@@ -86,7 +113,7 @@ export class GameUi {
   setPointerLockBanner(show: boolean): void {
     this.banner.style.display = show ? 'block' : 'none'
     if (show) {
-      this.banner.textContent = 'Click viewport to lock mouse steering (ESC to pause)'
+      this.banner.textContent = 'Click viewport to lock mouse steering (ESC for menu)'
     }
   }
 
@@ -108,7 +135,6 @@ export class GameUi {
 
   render(): void {
     this.root.innerHTML = ''
-    const phase = this.campaign.phase
 
     if (this.modal === 'settings') {
       this.root.className = 'nw-overlay-root active'
@@ -126,6 +152,22 @@ export class GameUi {
       return
     }
 
+    const mp = this.getMpState()
+    if (mp) {
+      if (mp.view === 'flight') {
+        this.root.className = 'nw-overlay-root'
+        return
+      }
+      this.root.className = 'nw-overlay-root active'
+      if (mp.view === 'lobby') {
+        this.renderMultiplayerLobby(mp)
+      } else {
+        this.renderMultiplayerFlightMenu(mp)
+      }
+      return
+    }
+
+    const phase = this.campaign.phase
     if (phase === 'playing') {
       this.root.className = 'nw-overlay-root'
       return
@@ -182,9 +224,18 @@ export class GameUi {
     card.appendChild(grid)
 
     const actions = el('div', 'nw-actions')
-    const startBtn = el('button', 'nw-btn nw-btn-primary', `PLAY SINGLE PLAYER (LEVEL ${this.startLevel})`)
+    const startBtn = el(
+      'button',
+      'nw-btn nw-btn-primary',
+      `PLAY SINGLE PLAYER (LEVEL ${this.startLevel})`
+    )
     startBtn.addEventListener('click', () => this.callbacks.onStartGame(this.startLevel))
     actions.appendChild(startBtn)
+
+    const mpBtn = el('button', 'nw-btn nw-btn-hi', 'MULTIPLAYER (P2P)')
+    mpBtn.dataset.testid = 'btn-multiplayer'
+    mpBtn.addEventListener('click', () => this.callbacks.onOpenMultiplayer())
+    actions.appendChild(mpBtn)
 
     const settingsBtn = el('button', 'nw-btn', 'SETTINGS & KEY BINDINGS')
     settingsBtn.addEventListener('click', () => this.openModal('settings'))
@@ -203,9 +254,356 @@ export class GameUi {
       el(
         'p',
         'nw-hint',
-        'Protect the 6 pods, destroy all aliens, collect satellites. Multiplayer via @dimchansky/meshpost coming in Phase 3.'
+        'Single-player campaign (6 pods, 4 alien classes) or serverless P2P dogfights (up to 4 players + 28 spectators) via @dimchansky/meshpost.'
       )
     )
+    this.root.appendChild(card)
+  }
+
+  private renderMultiplayerLobby(mp: MultiplayerUiState): void {
+    const card = el('div', 'nw-card nw-card-wide')
+    card.appendChild(el('h2', 'nw-heading', 'MULTIPLAYER LOBBY'))
+
+    const s = this.getSettings()
+    const snap = mp.snapshot
+
+    if (mp.error) {
+      card.appendChild(el('div', 'nw-notice', mp.error))
+    }
+    if (snap?.notice) {
+      card.appendChild(el('div', 'nw-notice', snap.notice))
+    }
+
+    // Not yet connected — room setup form
+    if (!snap) {
+      let roomVal = mp.draftRoom
+      let modeVal: SignalingMode = mp.draftMode
+      let nameVal = s.playerName || 'Pilot'
+      let turnUrlVal = s.turnBrokerUrl
+      let turnKeyVal = s.turnAccessKey
+
+      const nameRow = el('div', 'nw-field')
+      nameRow.appendChild(el('span', '', 'Pilot Callsign'))
+      const nameInput = document.createElement('input')
+      nameInput.type = 'text'
+      nameInput.maxLength = 16
+      nameInput.value = nameVal
+      nameInput.dataset.testid = 'mp-name-input'
+      nameInput.addEventListener('input', () => {
+        nameVal = nameInput.value
+      })
+      nameRow.appendChild(nameInput)
+      card.appendChild(nameRow)
+
+      const roomRow = el('div', 'nw-field')
+      roomRow.appendChild(el('span', '', 'Room Name'))
+      const roomInput = document.createElement('input')
+      roomInput.type = 'text'
+      roomInput.maxLength = 64
+      roomInput.value = roomVal
+      roomInput.dataset.testid = 'mp-room-input'
+      roomInput.addEventListener('input', () => {
+        roomVal = roomInput.value
+      })
+      roomRow.appendChild(roomInput)
+      card.appendChild(roomRow)
+
+      card.appendChild(
+        selectField(
+          'Signaling',
+          modeVal,
+          [
+            ['mqtt', 'Internet (Public MQTT)'],
+            ['tab', 'Local Tabs (Same Browser)']
+          ],
+          (v) => {
+            modeVal = v as SignalingMode
+          }
+        )
+      )
+
+      const turnRow = el('div', 'nw-field')
+      turnRow.appendChild(el('span', '', 'TURN Broker URL (optional)'))
+      const turnInput = document.createElement('input')
+      turnInput.type = 'url'
+      turnInput.placeholder = 'https://turn.example.workers.dev'
+      turnInput.value = turnUrlVal
+      turnInput.dataset.testid = 'mp-turn-url-input'
+      turnInput.addEventListener('input', () => {
+        turnUrlVal = turnInput.value
+      })
+      turnInput.addEventListener('change', () => {
+        this.callbacks.onUpdateSettings({
+          ...this.getSettings(),
+          turnBrokerUrl: turnInput.value.trim()
+        })
+      })
+      turnRow.appendChild(turnInput)
+      card.appendChild(turnRow)
+
+      const turnKeyRow = el('div', 'nw-field')
+      turnKeyRow.appendChild(el('span', '', 'TURN API Key (optional)'))
+      const turnKeyInput = document.createElement('input')
+      turnKeyInput.type = 'password'
+      turnKeyInput.placeholder = 'Bearer API key'
+      turnKeyInput.value = turnKeyVal
+      turnKeyInput.dataset.testid = 'mp-turn-key-input'
+      turnKeyInput.addEventListener('input', () => {
+        turnKeyVal = turnKeyInput.value
+      })
+      turnKeyInput.addEventListener('change', () => {
+        this.callbacks.onUpdateSettings({
+          ...this.getSettings(),
+          turnAccessKey: turnKeyInput.value.trim()
+        })
+      })
+      turnKeyRow.appendChild(turnKeyInput)
+      card.appendChild(turnKeyRow)
+
+      const actions = el('div', 'nw-actions')
+      const joinBtn = el(
+        'button',
+        'nw-btn nw-btn-hi',
+        mp.connecting ? 'CONNECTING...' : 'JOIN ROOM'
+      ) as HTMLButtonElement
+      joinBtn.disabled = mp.connecting
+      joinBtn.dataset.testid = 'mp-join-btn'
+      joinBtn.addEventListener('click', () => {
+        const cleanName = nameVal.trim().slice(0, 16) || 'Pilot'
+        const cleanTurnUrl = turnUrlVal.trim()
+        const cleanTurnKey = turnKeyVal.trim()
+        const cur = this.getSettings()
+        if (
+          cleanName !== cur.playerName ||
+          cleanTurnUrl !== cur.turnBrokerUrl ||
+          cleanTurnKey !== cur.turnAccessKey
+        ) {
+          this.callbacks.onUpdateSettings({
+            ...cur,
+            playerName: cleanName,
+            turnBrokerUrl: cleanTurnUrl,
+            turnAccessKey: cleanTurnKey
+          })
+        }
+        this.callbacks.onMpJoinRoom(roomVal.trim(), modeVal)
+      })
+      actions.appendChild(joinBtn)
+
+      const backBtn = el('button', 'nw-btn', 'BACK TO TITLE')
+      backBtn.addEventListener('click', () => this.callbacks.onMpLeaveRoom())
+      actions.appendChild(backBtn)
+      card.appendChild(actions)
+      this.root.appendChild(card)
+      return
+    }
+
+    // Connected room header badges
+    const badges = el('div', 'nw-badges')
+    badges.appendChild(el('span', 'nw-badge', `ROOM: ${snap.roomName}`))
+    badges.appendChild(
+      el(
+        'span',
+        `nw-badge ${snap.signalingState === 'online' ? 'nw-badge-ok' : 'nw-badge-warn'}`,
+        `SIGNAL: ${snap.signalingState.toUpperCase()}`
+      )
+    )
+    badges.appendChild(
+      el(
+        'span',
+        `nw-badge ${snap.encrypted ? 'nw-badge-ok' : 'nw-badge-warn'}`,
+        snap.encrypted ? 'E2E ENCRYPTED' : 'UNENCRYPTED'
+      )
+    )
+    if (snap.turnStatus !== 'off') {
+      const turnClass =
+        snap.turnStatus === 'active'
+          ? 'nw-badge-ok'
+          : snap.turnStatus === 'loading'
+            ? 'nw-badge-warn'
+            : 'nw-badge-err'
+      badges.appendChild(el('span', `nw-badge ${turnClass}`, snap.turnMessage ?? snap.turnStatus))
+    }
+    card.appendChild(badges)
+
+    // Invite + Pilot Name row
+    const topRow = el('div', 'nw-row')
+    const nameInput = document.createElement('input')
+    nameInput.type = 'text'
+    nameInput.maxLength = 16
+    nameInput.value = s.playerName || 'Pilot'
+    nameInput.placeholder = 'Callsign'
+    nameInput.style.flex = '1'
+    nameInput.style.background = 'rgba(0,0,0,0.45)'
+    nameInput.style.border = '1px solid rgba(255,255,255,0.25)'
+    nameInput.style.color = '#eef2f8'
+    nameInput.style.borderRadius = '5px'
+    nameInput.style.padding = '7px 10px'
+    nameInput.style.fontFamily = 'var(--nw-font-mono)'
+    nameInput.addEventListener('change', () => {
+      this.callbacks.onMpSetPlayerName(nameInput.value)
+    })
+    topRow.appendChild(nameInput)
+
+    const copyBtn = el(
+      'button',
+      'nw-btn nw-btn-sm',
+      this.copiedFeedback ? 'INVITE COPIED!' : 'COPY INVITE LINK'
+    )
+    copyBtn.addEventListener('click', () => {
+      void navigator.clipboard?.writeText(mp.inviteUrl).catch(() => undefined)
+      this.copiedFeedback = true
+      this.render()
+      window.setTimeout(() => {
+        this.copiedFeedback = false
+        this.render()
+      }, 1500)
+    })
+    topRow.appendChild(copyBtn)
+    card.appendChild(topRow)
+
+    // 4 Ship Slots
+    card.appendChild(el('div', 'nw-section-label', 'Ship Slots (4 Players Max)'))
+    const slotGrid = el('div', 'nw-slot-grid')
+    for (let slot = 0; slot < 4; slot++) {
+      const holder = snap.slots[slot]
+      const isMine = snap.selfSlot === slot && snap.selfRole === 'player'
+      const slotCard = el('div', `nw-slot-card${isMine ? ' mine' : ''}`)
+      slotCard.dataset.testid = `mp-slot-${slot}`
+
+      const title = el('div', 'nw-slot-title', `SHIP ${slot + 1}`)
+      title.style.color = SLOT_COLORS[slot] ?? '#55ff55'
+      slotCard.appendChild(title)
+
+      const holderText = holder
+        ? `${holder.name}${isMine ? ' (YOU)' : ''}`
+        : 'OPEN'
+      slotCard.appendChild(el('div', 'nw-slot-holder', holderText))
+
+      if (isMine) {
+        const relBtn = el('button', 'nw-btn nw-btn-sm', 'RELEASE')
+        relBtn.dataset.testid = `mp-release-${slot}`
+        relBtn.addEventListener('click', () => this.callbacks.onMpReleaseToLobby())
+        slotCard.appendChild(relBtn)
+      } else {
+        const claimBtn = el(
+          'button',
+          'nw-btn nw-btn-sm nw-btn-hi',
+          !snap.discoveryReady ? 'DISCOVERING...' : holder ? 'OCCUPIED' : 'CLAIM SHIP'
+        ) as HTMLButtonElement
+        claimBtn.disabled = !snap.discoveryReady || holder !== null
+        claimBtn.dataset.testid = `mp-claim-${slot}`
+        claimBtn.addEventListener('click', () => this.callbacks.onMpClaimSlot(slot))
+        slotCard.appendChild(claimBtn)
+      }
+      slotGrid.appendChild(slotCard)
+    }
+    card.appendChild(slotGrid)
+
+    // Spectate toggle
+    const specRow = el('div', 'nw-row')
+    const specBtn = el(
+      'button',
+      `nw-btn nw-btn-sm${snap.selfRole === 'spectator' ? ' nw-btn-hi' : ''}`,
+      snap.selfRole === 'spectator' ? 'SPECTATOR ROLE ACTIVE' : 'JOIN AS SPECTATOR'
+    )
+    specBtn.style.flex = '1'
+    specBtn.dataset.testid = 'mp-spectate-btn'
+    specBtn.addEventListener('click', () => this.callbacks.onMpStartSpectating())
+    specRow.appendChild(specBtn)
+    card.appendChild(specRow)
+
+    // Connected peers list
+    card.appendChild(
+      el('div', 'nw-section-label', `Connected Peers (${snap.peers.length} / 31)`)
+    )
+    if (snap.peers.length === 0) {
+      const empty = el('p', 'nw-hint', 'No other pilots in this room yet. Share the invite link!')
+      empty.style.marginTop = '4px'
+      empty.style.marginBottom = '12px'
+      card.appendChild(empty)
+    } else {
+      const table = el('table', 'nw-stats')
+      table.innerHTML = `
+        <thead><tr><th>Pilot</th><th>Role</th><th>Route / RTT</th></tr></thead>
+        <tbody>
+          ${snap.peers
+            .map((p) => {
+              const roleLabel = !p.compatible
+                ? `Incompatible (${escapeHtml(p.incompatibleReason ?? 'mismatch')})`
+                : p.role === 'player'
+                  ? `Ship ${p.slot + 1}${p.away ? ' (Away)' : ''}`
+                  : p.role === 'spectator'
+                    ? 'Spectator'
+                    : 'Lobby'
+              const rttLabel = p.rttMs !== null ? `${p.rttMs} ms` : '…'
+              const routeLabel = p.route === 'relay' ? 'Relay' : p.route === 'direct' ? 'Direct' : '—'
+              return `<tr><td>${escapeHtml(p.name)}</td><td>${roleLabel}</td><td>${routeLabel} · ${rttLabel}</td></tr>`
+            })
+            .join('')}
+        </tbody>
+      `
+      card.appendChild(table)
+    }
+
+    // Footer actions
+    const canLaunch = snap.selfRole === 'player' || snap.selfRole === 'spectator'
+    const actions = el('div', 'nw-actions')
+    const launchBtn = el(
+      'button',
+      'nw-btn nw-btn-hi',
+      snap.selfRole === 'spectator' ? 'ENTER AS SPECTATOR' : 'LAUNCH INTO ARENA'
+    ) as HTMLButtonElement
+    launchBtn.disabled = !canLaunch
+    launchBtn.dataset.testid = 'mp-launch-btn'
+    launchBtn.addEventListener('click', () => this.callbacks.onMpEnterFlight())
+    actions.appendChild(launchBtn)
+
+    const footerRow = el('div', 'nw-row')
+    footerRow.style.marginBottom = '0'
+    const settingsBtn = el('button', 'nw-btn', 'SETTINGS')
+    settingsBtn.style.flex = '1'
+    settingsBtn.addEventListener('click', () => this.openModal('settings'))
+    const leaveBtn = el('button', 'nw-btn nw-btn-primary', 'LEAVE ROOM')
+    leaveBtn.style.flex = '1'
+    leaveBtn.dataset.testid = 'mp-leave-btn'
+    leaveBtn.addEventListener('click', () => this.callbacks.onMpLeaveRoom())
+    footerRow.appendChild(settingsBtn)
+    footerRow.appendChild(leaveBtn)
+    actions.appendChild(footerRow)
+
+    card.appendChild(actions)
+    this.root.appendChild(card)
+  }
+
+  private renderMultiplayerFlightMenu(mp: MultiplayerUiState): void {
+    const card = el('div', 'nw-card')
+    card.appendChild(el('h2', 'nw-heading', 'MULTIPLAYER MENU'))
+    card.appendChild(
+      el(
+        'p',
+        'nw-subtitle',
+        `ROOM: ${mp.snapshot?.roomName ?? ''} · LIVE SIMULATION CONTINUES`
+      )
+    )
+
+    const actions = el('div', 'nw-actions')
+    const resumeBtn = el('button', 'nw-btn nw-btn-hi', 'RESUME FLIGHT')
+    resumeBtn.addEventListener('click', () => this.callbacks.onMpResumeFlight())
+    actions.appendChild(resumeBtn)
+
+    const settingsBtn = el('button', 'nw-btn', 'SETTINGS')
+    settingsBtn.addEventListener('click', () => this.openModal('settings'))
+    actions.appendChild(settingsBtn)
+
+    const lobbyBtn = el('button', 'nw-btn', 'RETURN TO LOBBY')
+    lobbyBtn.addEventListener('click', () => this.callbacks.onMpReturnToLobby())
+    actions.appendChild(lobbyBtn)
+
+    const leaveBtn = el('button', 'nw-btn nw-btn-primary', 'LEAVE ROOM')
+    leaveBtn.addEventListener('click', () => this.callbacks.onMpLeaveRoom())
+    actions.appendChild(leaveBtn)
+
+    card.appendChild(actions)
     this.root.appendChild(card)
   }
 
@@ -216,7 +614,12 @@ export class GameUi {
     card.appendChild(el('h2', 'nw-heading', `LEVEL ${this.campaign.level}`))
 
     const table = el('table', 'nw-stats')
-    const names = ['Pirates', 'Fighters', 'Guardians', world.podsLeft === 0 ? 'Mutants' : 'Commanders']
+    const names = [
+      'Pirates',
+      'Fighters',
+      'Guardians',
+      world.podsLeft === 0 ? 'Mutants' : 'Commanders'
+    ]
     table.innerHTML = `
       <thead><tr><th>Alien Wave</th><th>Count</th></tr></thead>
       <tbody>
@@ -358,7 +761,7 @@ export class GameUi {
         <tr><td>Steer Ship</td><td>Arrows / WASD / Mouse</td></tr>
         <tr><td>Accelerate / Decelerate</td><td>Shift (E) / Ctrl (Q)</td></tr>
         <tr><td>Fire Laser</td><td>Space / Left Click</td></tr>
-        <tr><td>Launch Homing Missile</td><td>Enter / F / Right Click</td></tr>
+        <tr><td>Missile (SP) / Cloak (MP)</td><td>Enter / F / Right Click</td></tr>
         <tr><td>Radar Zoom</td><td>Numpad +/- or =/-</td></tr>
         <tr><td>Pause / Menu</td><td>F2 / P / Esc</td></tr>
       </tbody>
@@ -368,7 +771,7 @@ export class GameUi {
       el(
         'p',
         'nw-hint',
-        'Keep enemy Pirates and Commanders away from the 6 pods. Collect spinning satellites to recharge shields, missiles, extra thrust, and powered lasers.'
+        'Single-player: protect the 6 pods and collect satellites. Multiplayer: dogfight up to 4 pilots — collect blue/cyan satellites to charge your Cloak.'
       )
     )
 
@@ -390,52 +793,97 @@ export class GameUi {
       this.render()
     }
 
-    // Control Mode
     card.appendChild(
-      selectField('Steering Control', s.controlMode, [
-        ['keyboard', 'Keyboard'],
-        ['mouse_normal', 'Normal Mouse (Pointer Lock)'],
-        ['mouse_reversed', 'Reversed Mouse (Pointer Lock)']
-      ], (v) => update({ controlMode: v as UserSettings['controlMode'] }))
+      selectField(
+        'Steering Control',
+        s.controlMode,
+        [
+          ['keyboard', 'Keyboard'],
+          ['mouse_normal', 'Normal Mouse (Pointer Lock)'],
+          ['mouse_reversed', 'Reversed Mouse (Pointer Lock)']
+        ],
+        (v) => update({ controlMode: v as UserSettings['controlMode'] })
+      )
     )
 
-    // Mouse Sensitivity
     card.appendChild(
       rangeField('Mouse Sensitivity', s.mouseSensitivity, 0.3, 2.5, 0.1, (v) =>
         update({ mouseSensitivity: v })
       )
     )
 
-    // Graphics Mode
     card.appendChild(
-      selectField('Graphics Mode', s.graphicsMode, [
-        ['polygons', 'Polygons (Classic EGA)'],
-        ['lines', 'Lines (Wireframe)']
-      ], (v) => update({ graphicsMode: v as UserSettings['graphicsMode'] }))
+      selectField(
+        'Graphics Mode',
+        s.graphicsMode,
+        [
+          ['polygons', 'Polygons (Classic EGA)'],
+          ['lines', 'Lines (Wireframe)']
+        ],
+        (v) => update({ graphicsMode: v as UserSettings['graphicsMode'] })
+      )
     )
 
-    // Framing Mode
     card.appendChild(
-      selectField('Viewport Framing', s.framingMode, [
-        ['widescreen', 'Widescreen (Full Viewport)'],
-        ['4:3', 'Classic 4:3']
-      ], (v) => update({ framingMode: v as UserSettings['framingMode'] }))
+      selectField(
+        'Viewport Framing',
+        s.framingMode,
+        [
+          ['widescreen', 'Widescreen (Full Viewport)'],
+          ['4:3', 'Classic 4:3']
+        ],
+        (v) => update({ framingMode: v as UserSettings['framingMode'] })
+      )
     )
 
-    // Sound Enabled
     card.appendChild(
-      selectField('Sound', s.soundEnabled ? 'on' : 'off', [
-        ['on', 'PC Speaker (Web Audio)'],
-        ['off', 'Off']
-      ], (v) => update({ soundEnabled: v === 'on' }))
+      selectField(
+        'Sound',
+        s.soundEnabled ? 'on' : 'off',
+        [
+          ['on', 'PC Speaker (Web Audio)'],
+          ['off', 'Off']
+        ],
+        (v) => update({ soundEnabled: v === 'on' })
+      )
     )
 
-    // Volume
     card.appendChild(
       rangeField('Volume', s.soundVolume, 0, 1, 0.05, (v) => update({ soundVolume: v }))
     )
 
-    // Key Remapping
+    // Multiplayer Network Settings
+    card.appendChild(el('div', 'nw-section-label', 'Multiplayer & TURN'))
+    card.appendChild(
+      textField('Pilot Callsign', s.playerName, 'Pilot', (v) =>
+        this.callbacks.onUpdateSettings({
+          ...this.getSettings(),
+          playerName: v.trim().slice(0, 16) || 'Pilot'
+        })
+      )
+    )
+    card.appendChild(
+      textField('TURN Broker URL', s.turnBrokerUrl, 'https://...', (v) =>
+        this.callbacks.onUpdateSettings({
+          ...this.getSettings(),
+          turnBrokerUrl: v.trim()
+        })
+      )
+    )
+    card.appendChild(
+      textField(
+        'TURN Access Key',
+        s.turnAccessKey,
+        'Optional Bearer token',
+        (v) =>
+          this.callbacks.onUpdateSettings({
+            ...this.getSettings(),
+            turnAccessKey: v.trim()
+          }),
+        'password'
+      )
+    )
+
     const keyHeading = el('div', 'nw-hint', 'Key Bindings (click to rebind, ESC to cancel)')
     keyHeading.style.marginBottom = '8px'
     card.appendChild(keyHeading)
@@ -525,6 +973,24 @@ function rangeField(
   inp.step = String(step)
   inp.value = String(value)
   inp.addEventListener('change', () => onChange(Number(inp.value)))
+  row.appendChild(inp)
+  return row
+}
+
+function textField(
+  label: string,
+  value: string,
+  placeholder: string,
+  onChange: (v: string) => void,
+  type: 'text' | 'password' = 'text'
+): HTMLElement {
+  const row = el('div', 'nw-field')
+  row.appendChild(el('span', '', label))
+  const inp = document.createElement('input')
+  inp.type = type
+  inp.value = value
+  inp.placeholder = placeholder
+  inp.addEventListener('change', () => onChange(inp.value))
   row.appendChild(inp)
   return row
 }

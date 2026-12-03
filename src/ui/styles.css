@@ -247,3 +247,119 @@ body,
   font-size: 1.4rem !important;
   letter-spacing: 0.25em;
 }
+
+.nw-card-wide {
+  width: min(680px, 96vw);
+}
+
+.nw-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+  margin: -8px 0 14px;
+}
+
+.nw-badge {
+  font-family: var(--nw-font-mono);
+  font-size: 0.72rem;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: var(--nw-muted);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.nw-badge-ok {
+  border-color: rgba(85, 255, 85, 0.5);
+  color: var(--nw-hi);
+  background: rgba(85, 255, 85, 0.1);
+}
+
+.nw-badge-warn {
+  border-color: rgba(255, 255, 85, 0.5);
+  color: var(--nw-yellow);
+  background: rgba(255, 255, 85, 0.08);
+}
+
+.nw-badge-err {
+  border-color: rgba(255, 85, 85, 0.6);
+  color: var(--nw-accent);
+  background: rgba(255, 85, 85, 0.12);
+}
+
+.nw-notice {
+  margin: 0 0 14px;
+  padding: 9px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 85, 0.5);
+  background: rgba(255, 255, 85, 0.1);
+  color: var(--nw-yellow);
+  font-family: var(--nw-font-mono);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.nw-slot-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+
+.nw-slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.04);
+  font-family: var(--nw-font-mono);
+}
+
+.nw-slot-card.mine {
+  border-color: var(--nw-hi);
+  background: rgba(85, 255, 85, 0.1);
+}
+
+.nw-slot-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.nw-slot-holder {
+  font-size: 0.88rem;
+  color: var(--nw-text);
+}
+
+.nw-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.nw-btn-sm {
+  padding: 6px 10px;
+  font-size: 0.78rem;
+}
+
+.nw-section-label {
+  font-family: var(--nw-font-mono);
+  font-size: 0.78rem;
+  color: var(--nw-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin: 12px 0 6px;
+}
+
+.nw-field input[type='password'],
+.nw-field input[type='url'] {
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: var(--nw-text);
+  border-radius: 5px;
+  padding: 6px 10px;
+  font-family: var(--nw-font-mono);
+  font-size: 0.9rem;
+}

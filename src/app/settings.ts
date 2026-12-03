@@ -15,6 +15,9 @@ export interface UserSettings {
   graphicsMode: GraphicsMode
   framingMode: FramingMode
   keyBindings: KeyBindings
+  playerName: string
+  turnBrokerUrl: string
+  turnAccessKey: string
 }
 
 const STORAGE_KEY = 'netwars.settings.v1'
@@ -27,7 +30,10 @@ export function defaultSettings(): UserSettings {
     soundVolume: 0.8,
     graphicsMode: 'polygons',
     framingMode: 'widescreen',
-    keyBindings: structuredClone(DEFAULT_KEY_BINDINGS)
+    keyBindings: structuredClone(DEFAULT_KEY_BINDINGS),
+    playerName: 'Pilot',
+    turnBrokerUrl: '',
+    turnAccessKey: ''
   }
 }
 
@@ -55,7 +61,13 @@ export function loadSettings(): UserSettings {
       framingMode: parsed.framingMode === '4:3' ? '4:3' : 'widescreen',
       keyBindings: parsed.keyBindings
         ? { ...defaults.keyBindings, ...parsed.keyBindings }
-        : defaults.keyBindings
+        : defaults.keyBindings,
+      playerName:
+        typeof parsed.playerName === 'string' && parsed.playerName.trim().length > 0
+          ? parsed.playerName.trim().slice(0, 16)
+          : defaults.playerName,
+      turnBrokerUrl: typeof parsed.turnBrokerUrl === 'string' ? parsed.turnBrokerUrl.trim() : '',
+      turnAccessKey: typeof parsed.turnAccessKey === 'string' ? parsed.turnAccessKey.trim() : ''
     }
   } catch {
     return defaults

@@ -15,6 +15,10 @@ import {
   SCREEN_ORIGIN_Y
 } from '../core/constants'
 import { lvec3MiddleWord, orientationToQ14, vec3DotQ14, vec3ToLvec3 } from '../core/math'
+import {
+  MP_SLOT_RADAR_COLORS,
+  type MultiplayerWorldState
+} from '../core/multiplayer'
 import { computeRadarBlip } from '../core/radar'
 import type { SinglePlayerWorldState } from '../core/types'
 import type { GraphicsMode } from '../render/meshes'
@@ -26,6 +30,15 @@ export interface HudRenderOptions {
   mouseEnabled: boolean
   mouseX: number
   mouseY: number
+  viewport: { x: number; y: number; width: number; height: number }
+}
+
+export interface MpHudRenderOptions {
+  graphicsMode: GraphicsMode
+  mouseEnabled: boolean
+  mouseX: number
+  mouseY: number
+  roomName: string
   viewport: { x: number; y: number; width: number; height: number }
 }
 
@@ -137,6 +150,103 @@ export class CockpitHud {
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
       ctx.fillText(opts.activeMessage, vw / 2, vh / 2 - 80 * sy)
+    }
+
+    ctx.restore()
+  }
+
+  /** Render multiplayer HUD: paired radar colors (10/10/9/9), Cloak bar, spectator HUD, scoreboard. */
+  renderMultiplayer(state: MultiplayerWorldState, opts: MpHudRenderOptions): void {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const { x: vx, y: vy, width: vw, height: vh } = opts.viewport
+
+    const targetW = Math.max(1, Math.round(vw * dpr))
+    const targetH = Math.max(1, Math.round(vh * dpr))
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW
+      this.canvas.height = targetH
+    }
+    this.canvas.style.left = `${vx}px`
+    this.canvas.style.top = `${vy}px`
+    this.canvas.style.width = `${vw}px`
+    this.canvas.style.height = `${vh}px`
+
+    const ctx = this.ctx
+    ctx.save()
+    ctx.scale(dpr, dpr)
+    ctx.clearRect(0, 0, vw, vh)
+
+    const baseH = Math.min(vh, (vw * 3) / 4)
+    const sy = baseH / 350
+    const sx = ((baseH * 4) / 3) / 640
+    const lineW = Math.max(1.25, sy * 1.1)
+
+    const colFrame = ega(UI_COLORS_NORMAL.frame)
+    const colInst = ega(UI_COLORS_NORMAL.instruments)
+    const colHi = ega(UI_COLORS_NORMAL.highlight)
+
+    // Top-right score / cloak / powerups / compact room scoreboard
+    this.drawMpStatus(ctx, state, opts, vw, sx, sy, colInst, colHi, lineW)
+
+    if (!state.spectator && state.player.shields <= 0) {
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.font = `700 ${Math.max(18, Math.round(20 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+      ctx.fillStyle = colInst
+      const killedBy = state.killerName ? `You were killed by ${state.killerName}` : 'YOU WERE DESTROYED'
+      ctx.fillText(killedBy, vw / 2, vh / 2 - 10 * sy)
+      if (state.player.deathCountdown <= 0) {
+        ctx.font = `600 ${Math.max(13, Math.round(13 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+        ctx.fillStyle = colHi
+        ctx.fillText('Press ENTER to respawn', vw / 2, vh / 2 + 24 * sy)
+      }
+      ctx.restore()
+      return
+    }
+
+    // Center sight (no missile lock in MP)
+    this.drawSight(ctx, false, vw / 2, vh / 2, sx, sy, colInst, colHi, lineW)
+
+    // Mouse pointer & corner marks
+    if (opts.mouseEnabled) {
+      const mx = vw / 2 + (opts.mouseX - SCREEN_ORIGIN_X) * sx
+      const my = vh / 2 + (opts.mouseY - SCREEN_ORIGIN_Y) * sy
+      ctx.strokeStyle = ega(15)
+      ctx.lineWidth = lineW
+      ctx.strokeRect(mx, my, 8 * sx, 8 * sy)
+      const cxm = mx + 4 * sx
+      const cym = my + 4 * sy
+      ctx.strokeStyle = colInst
+      ctx.beginPath()
+      ctx.moveTo(cxm - 0x24 * sx, cym - 0x0c * sy)
+      ctx.lineTo(cxm - 0x1c * sx, cym - 0x14 * sy)
+      ctx.moveTo(cxm + 0x24 * sx, cym - 0x0c * sy)
+      ctx.lineTo(cxm + 0x1c * sx, cym - 0x14 * sy)
+      ctx.moveTo(cxm + 0x24 * sx, cym + 0x0c * sy)
+      ctx.lineTo(cxm + 0x1c * sx, cym + 0x14 * sy)
+      ctx.moveTo(cxm - 0x24 * sx, cym + 0x0c * sy)
+      ctx.lineTo(cxm - 0x1c * sx, cym + 0x14 * sy)
+      ctx.stroke()
+    }
+
+    // Bottom-left V gauge (always) & S gauge (players only)
+    this.drawMpGauges(ctx, state, vh, sx, sy, colFrame, colHi, lineW)
+
+    // Velocity indicator (Polygons mode only)
+    if (opts.graphicsMode !== 'lines') {
+      this.drawVelocityIndicatorFromPlayer(ctx, state.player, sx, sy, colFrame, colHi, lineW)
+    }
+
+    // Bottom-right MP Radar (peer ships in paired colors 10/10/9/9 + satellites in white 15)
+    this.drawMpRadar(ctx, state, vw, vh, sx, sy, colFrame, lineW)
+
+    // Timed message
+    if (state.messageTimer > 0 && state.activeMessage) {
+      ctx.font = `700 ${Math.max(13, Math.round(13 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+      ctx.fillStyle = colHi
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(state.activeMessage, vw / 2, vh / 2 - 80 * sy)
     }
 
     ctx.restore()
@@ -452,6 +562,277 @@ export class CockpitHud {
       ctx.font = `600 ${Math.max(13, Math.round(13 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
       ctx.fillStyle = colHi
       ctx.fillText('Press ENTER to continue', vw / 2, vh / 2 + 24 * sy)
+    }
+  }
+
+  private drawMpGauges(
+    ctx: CanvasRenderingContext2D,
+    state: MultiplayerWorldState,
+    vh: number,
+    sx: number,
+    sy: number,
+    colFrame: string,
+    colHi: string,
+    lineW: number
+  ): void {
+    const padX = 16 * sx
+    const bottomY = vh - 12 * sy
+    const topY = bottomY - 128 * sy
+    const zeroY = topY + 72 * sy
+
+    ctx.strokeStyle = colFrame
+    ctx.lineWidth = lineW
+    ctx.beginPath()
+    ctx.moveTo(padX, topY)
+    ctx.lineTo(padX, bottomY)
+    ctx.moveTo(padX, zeroY)
+    ctx.lineTo(padX + 32 * sx, zeroY)
+    const sx0 = padX + 48 * sx
+    if (!state.spectator) {
+      ctx.moveTo(sx0, topY)
+      ctx.lineTo(sx0, bottomY)
+      ctx.moveTo(sx0, bottomY)
+      ctx.lineTo(sx0 + 32 * sx, bottomY)
+    }
+    ctx.stroke()
+
+    ctx.font = `700 ${Math.max(11, Math.round(11 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+    ctx.fillStyle = colFrame
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'top'
+    ctx.fillText('V', padX - 8 * sx, topY)
+    if (!state.spectator) ctx.fillText('S', sx0 - 8 * sx, topY)
+
+    const vHeight = (state.player.throttle / 2) * sy
+    ctx.strokeStyle = colHi
+    ctx.fillStyle = 'rgba(85, 255, 85, 0.22)'
+    if (vHeight !== 0) {
+      const yStart = vHeight > 0 ? zeroY - vHeight : zeroY
+      ctx.fillRect(padX + 8 * sx, yStart, 16 * sx, Math.abs(vHeight))
+      ctx.strokeRect(padX + 8 * sx, yStart, 16 * sx, Math.abs(vHeight))
+    }
+
+    if (!state.spectator) {
+      const sHeight = Math.max(0, state.player.shields) * 4 * sy
+      if (sHeight > 0) {
+        ctx.fillRect(sx0 + 8 * sx, bottomY - sHeight, 16 * sx, sHeight)
+        ctx.strokeRect(sx0 + 8 * sx, bottomY - sHeight, 16 * sx, sHeight)
+      }
+    }
+  }
+
+  private drawVelocityIndicatorFromPlayer(
+    ctx: CanvasRenderingContext2D,
+    player: MultiplayerWorldState['player'],
+    sx: number,
+    sy: number,
+    colFrame: string,
+    colHi: string,
+    lineW: number
+  ): void {
+    const cx = 88 * sx
+    const cy = 75 * sy
+    ctx.strokeStyle = colFrame
+    ctx.lineWidth = lineW
+    ctx.beginPath()
+    ctx.moveTo(cx - 72 * sx, cy)
+    ctx.lineTo(cx + 72 * sx, cy)
+    ctx.moveTo(cx, cy - 64 * sy)
+    ctx.lineTo(cx, cy + 64 * sy)
+    ctx.moveTo(cx - 64 * sx, cy + 32 * sy)
+    ctx.lineTo(cx + 64 * sx, cy - 32 * sy)
+    ctx.stroke()
+
+    const velRaw = vec3ToLvec3(player.vel)
+    const velMid: [number, number, number] = [
+      lvec3MiddleWord(velRaw[0]),
+      lvec3MiddleWord(velRaw[1]),
+      lvec3MiddleWord(velRaw[2])
+    ]
+    const oriQ14 = orientationToQ14(player.ori)
+    const vr = vec3DotQ14(velMid, oriQ14.right)
+    const vu = vec3DotQ14(velMid, oriQ14.up)
+    const vf = vec3DotQ14(velMid, oriQ14.fwd)
+
+    const clamp = (v: number, lim: number): number => Math.max(-lim, Math.min(lim, v))
+    const dx = clamp(vr >> 2, 70) * sx
+    const dy = clamp(vu >> 2, 62) * sy
+    const dz = clamp(vf >> 2, 62)
+
+    ctx.strokeStyle = colHi
+    ctx.lineWidth = lineW * 1.4
+    ctx.beginPath()
+    ctx.moveTo(cx, cy)
+    ctx.lineTo(cx + dx, cy)
+    ctx.moveTo(cx, cy)
+    ctx.lineTo(cx, cy + dy)
+    ctx.moveTo(cx, cy)
+    ctx.lineTo(cx + dz * sx, cy - (dz / 2) * sy)
+    ctx.stroke()
+  }
+
+  private drawMpRadar(
+    ctx: CanvasRenderingContext2D,
+    state: MultiplayerWorldState,
+    vw: number,
+    vh: number,
+    sx: number,
+    sy: number,
+    colFrame: string,
+    lineW: number
+  ): void {
+    const rcx = vw - 88 * sx
+    const rcy = vh - 46 * sy
+
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(rcx - 86 * sx, rcy - 56 * sy, 172 * sx, 98 * sy)
+    ctx.clip()
+
+    const line = (x0: number, y0: number, x1: number, y1: number): void => {
+      ctx.moveTo(rcx + x0 * sx, rcy + y0 * sy)
+      ctx.lineTo(rcx + x1 * sx, rcy + y1 * sy)
+    }
+
+    ctx.strokeStyle = colFrame
+    ctx.lineWidth = lineW
+    ctx.beginPath()
+    line(-0x50, 0x20, 0x50, 0x20)
+    line(-0x32, -0x1c, 0x32, -0x1c)
+    line(-0x50, 0x20, -0x32, -0x1c)
+    line(0x50, 0x20, 0x32, -0x1c)
+    line(0, 0x20, 0, -0x1c)
+    line(-0x40, 0, 0x40, 0)
+    line(-0x28, 0x20, -0x19, -0x1c)
+    line(0x28, 0x20, 0x19, -0x1c)
+    line(-0x48, 0x10, 0x48, 0x10)
+    line(-0x39, -0x0f, 0x39, -0x0f)
+    ctx.stroke()
+
+    const origRadarX = RADAR_CX_REL + SCREEN_ORIGIN_X
+    const origRadarY = RADAR_CY_REL + SCREEN_ORIGIN_Y
+    const zoom = state.player.radarZoom
+
+    const plotBlip = (
+      pos: [number, number, number],
+      kind: 'alien' | 'satellite',
+      colorIdx: number
+    ): void => {
+      const b = computeRadarBlip(state.player.pos, state.player.ori, pos, kind, zoom)
+      if (!b) return
+      const sx0 = rcx + (b.stalk[0][0] - origRadarX) * sx
+      const sy0 = rcy + (b.stalk[0][1] - origRadarY) * sy
+      const bx = rcx + (b.blip[0] - origRadarX) * sx
+      const by = rcy + (b.blip[1] - origRadarY) * sy
+
+      ctx.strokeStyle = ega(colorIdx)
+      ctx.lineWidth = lineW
+      ctx.beginPath()
+      ctx.moveTo(sx0, sy0)
+      ctx.lineTo(bx, by)
+      const p = Math.max(2, 2.2 * sx)
+      ctx.moveTo(bx - p, by)
+      ctx.lineTo(bx + p, by)
+      ctx.moveTo(bx, by - p)
+      ctx.lineTo(bx, by + p)
+      ctx.stroke()
+    }
+
+    for (let slot = 0; slot < 4; slot++) {
+      const peer = state.peers[slot]
+      if (!peer || peer.peerId === state.myPeerId) continue
+      if (!peer.exploding && (peer.status === 0 || peer.status === -1)) {
+        plotBlip(peer.pos, 'alien', MP_SLOT_RADAR_COLORS[slot] ?? 10)
+      }
+      if (peer.satellite && !peer.satellite.exploding) {
+        plotBlip(peer.satellite.pos, 'satellite', UI_COLORS_NORMAL.satellite)
+      }
+    }
+    if (state.satellite && !state.satellite.exploding) {
+      plotBlip(state.satellite.pos, 'satellite', UI_COLORS_NORMAL.satellite)
+    }
+
+    ctx.restore()
+  }
+
+  private drawMpStatus(
+    ctx: CanvasRenderingContext2D,
+    state: MultiplayerWorldState,
+    opts: MpHudRenderOptions,
+    vw: number,
+    sx: number,
+    sy: number,
+    colInst: string,
+    colHi: string,
+    lineW: number
+  ): void {
+    const rightX = vw - 18 * sx
+    const fontSize = Math.max(12, Math.round(12 * sy))
+    ctx.font = `700 ${fontSize}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+    ctx.fillStyle = colInst
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'top'
+
+    let y = 14 * sy
+    const stepY = fontSize * 1.4
+
+    if (state.spectator) {
+      ctx.fillStyle = ega(11)
+      ctx.fillText(`SPECTATING · ${opts.roomName}`, rightX, y)
+      ctx.fillStyle = colInst
+      y += stepY
+    } else {
+      ctx.fillText(`SCORE: ${String(state.player.score).padStart(6, ' ')}`, rightX, y)
+      y += stepY
+
+      const cloakTime = state.player.cloakTime ?? 0
+      if (cloakTime > 0) {
+        ctx.fillText(state.player.cloakOn ? 'CLOAK ACTIVE' : 'CLOAK READY', rightX, y)
+        y += fontSize * 1.15
+        const barW = Math.min(128, cloakTime / 4) * sx
+        ctx.fillStyle = colHi
+        ctx.fillRect(rightX - barW, y, barW, Math.max(3, lineW * 2))
+        ctx.fillStyle = colInst
+        y += 10 * sy
+      }
+
+      if (state.player.firePower > 0) {
+        ctx.fillText('EXTRA FIRE POWER', rightX, y)
+        y += fontSize * 1.15
+        const barW = Math.min(128, (state.player.firePower / 64) * 128) * sx
+        ctx.fillStyle = colHi
+        ctx.fillRect(rightX - barW, y, barW, Math.max(3, lineW * 2))
+        ctx.fillStyle = colInst
+        y += 10 * sy
+      }
+
+      if (state.player.extraThrust > 0) {
+        ctx.fillText('EXTRA THRUST', rightX, y)
+        y += fontSize * 1.15
+        const barW = Math.min(128, (state.player.extraThrust / 1024) * 128) * sx
+        ctx.fillStyle = colHi
+        ctx.fillRect(rightX - barW, y, barW, Math.max(3, lineW * 2))
+        ctx.fillStyle = colInst
+        y += 10 * sy
+      }
+    }
+
+    // Compact live player scoreboard
+    ctx.font = `600 ${Math.max(11, Math.round(10.5 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+    for (let slot = 0; slot < 4; slot++) {
+      if (!state.spectator && slot === state.mySlot) {
+        ctx.fillStyle = colHi
+        ctx.fillText(`P${slot + 1} ${state.name} (YOU): ${state.player.score}`, rightX, y)
+        y += fontSize * 1.25
+      } else {
+        const p = state.peers[slot]
+        if (p) {
+          ctx.fillStyle = ega(MP_SLOT_RADAR_COLORS[slot] ?? 10)
+          const suffix = p.status === 2 ? ' [AWAY]' : p.status === 1 ? ' [DEAD]' : ''
+          ctx.fillText(`P${slot + 1} ${p.name}${suffix}: ${p.score}`, rightX, y)
+          y += fontSize * 1.25
+        }
+      }
     }
   }
 }

@@ -1,0 +1,156 @@
+/**
+ * Invite link URL fragment codec (#c=<base64url JSON>), matching @dimchansky/meshpost playground.
+ * Encodes `{ r, p?, m?, tu?, tk? }` in a single `#c=...` parameter and keeps backwards
+ * compatibility with legacy `#room=...&p=...&m=tab` fragments.
+ */
+
+export const ROOM_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
+
+export type SignalingMode = 'mqtt' | 'tab'
+export type RoomStepRateHz = 18
+
+export interface InviteParams {
+  room: string
+  password?: string
+  mode: SignalingMode
+  turnUrl?: string
+  turnKey?: string
+}
+
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
+
+export function canEncryptOverMqtt(): boolean {
+  return Boolean(globalThis.crypto?.subtle)
+}
+
+export function isValidRoomName(name: string): boolean {
+  return ROOM_NAME_PATTERN.test(name)
+}
+
+export function generateRoomName(): string {
+  const bytes = new Uint8Array(4)
+  crypto.getRandomValues(bytes)
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `arena-${hex}`
+}
+
+export function generateRoomPassword(): string {
+  const bytes = new Uint8Array(12)
+  crypto.getRandomValues(bytes)
+  let bin = ''
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]!)
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function toBase64Url(text: string): string {
+  const bytes = textEncoder.encode(text)
+  let bin = ''
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]!)
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function fromBase64Url(encoded: string): string {
+  const base64 = encoded.replace(/-/g, '+').replace(/_/g, '/')
+  const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+  const bin = atob(padded)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i)
+  }
+  return textDecoder.decode(bytes)
+}
+
+export function encodeInviteHash(invite: InviteParams): string {
+  const payload: Record<string, string> = { r: invite.room }
+  if (invite.password) payload.p = invite.password
+  if (invite.mode === 'tab') payload.m = 'tab'
+  if (invite.turnUrl && invite.mode !== 'tab') {
+    payload.tu = invite.turnUrl
+    if (invite.turnKey) payload.tk = invite.turnKey
+  }
+  return '#c=' + toBase64Url(JSON.stringify(payload))
+}
+
+export function parseInviteHash(hash: string): { invite: InviteParams | null; error: string | null } {
+  const trimmed = hash.startsWith('#') ? hash.slice(1) : hash
+  if (!trimmed) return { invite: null, error: null }
+
+  const params = new URLSearchParams(trimmed)
+
+  // Compact single-parameter format: #c=<base64url JSON>
+  if (params.has('c')) {
+    const raw = params.get('c') ?? ''
+    if (!raw || raw.length > 2048) {
+      return { invite: null, error: 'Invalid invite link payload.' }
+    }
+    try {
+      const parsed = JSON.parse(fromBase64Url(raw)) as Record<string, unknown>
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { invite: null, error: 'Invalid invite link format.' }
+      }
+      if (typeof parsed.r !== 'string' || !isValidRoomName(parsed.r)) {
+        return {
+          invite: null,
+          error: 'Invalid room name in invite link (must be 1–64 letters, digits, _ or -).'
+        }
+      }
+      if (parsed.p !== undefined && (typeof parsed.p !== 'string' || parsed.p.length > 64)) {
+        return { invite: null, error: 'Invalid invite password.' }
+      }
+      if (parsed.m !== undefined && parsed.m !== 'tab' && parsed.m !== 'mqtt') {
+        return { invite: null, error: 'Invalid signaling mode in invite link.' }
+      }
+      if (parsed.tu !== undefined && (typeof parsed.tu !== 'string' || parsed.tu.length > 256)) {
+        return { invite: null, error: 'Invalid TURN URL in invite link.' }
+      }
+      if (parsed.tk !== undefined && (typeof parsed.tk !== 'string' || parsed.tk.length > 128)) {
+        return { invite: null, error: 'Invalid TURN API key in invite link.' }
+      }
+      const mode: SignalingMode = parsed.m === 'tab' ? 'tab' : 'mqtt'
+      const turnUrl = typeof parsed.tu === 'string' && parsed.tu.length > 0 ? parsed.tu : undefined
+      const turnKey =
+        turnUrl && typeof parsed.tk === 'string' && parsed.tk.length > 0 ? parsed.tk : undefined
+      return {
+        invite: {
+          room: parsed.r,
+          password: typeof parsed.p === 'string' && parsed.p.length > 0 ? parsed.p : undefined,
+          mode,
+          ...(turnUrl ? { turnUrl } : {}),
+          ...(turnKey ? { turnKey } : {})
+        },
+        error: null
+      }
+    } catch {
+      return { invite: null, error: 'Malformed invite link.' }
+    }
+  }
+
+  // Legacy query-style fragment fallback: #room=...&p=...&m=tab
+  const room = params.get('room')?.trim()
+  if (!room) return { invite: null, error: null }
+
+  if (!isValidRoomName(room)) {
+    return {
+      invite: null,
+      error: 'Invalid room name in invite link (must be 1–64 letters, digits, _ or -).'
+    }
+  }
+
+  const password = params.get('p') || undefined
+  const mode: SignalingMode = params.get('m') === 'tab' ? 'tab' : 'mqtt'
+  return {
+    invite: { room, password, mode },
+    error: null
+  }
+}
+
+export function buildInviteUrl(baseHref: string, invite: InviteParams): string {
+  const url = new URL(baseHref)
+  url.hash = encodeInviteHash(invite)
+  return url.toString()
+}

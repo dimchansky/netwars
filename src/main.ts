@@ -5,14 +5,30 @@ import {
   saveHighScores,
   SinglePlayerCampaign
 } from './app/campaign'
-import { GameLoop } from './app/loop'
+import { GameLoop, type MultiplayerLoopSession } from './app/loop'
 import { loadSettings, saveSettings, type UserSettings } from './app/settings'
 import { RetroAudioBackend } from './audio/retro'
+import {
+  createMultiplayerWorld,
+  respawnMultiplayerPlayer
+} from './core/multiplayer'
+import { BorlandLcgRng } from './core/rng'
 import { CockpitHud } from './hud/hud'
 import { KeyboardInput } from './input/keyboard'
 import { MouseInput } from './input/mouse'
+import {
+  buildInviteUrl,
+  canEncryptOverMqtt,
+  generateRoomName,
+  generateRoomPassword,
+  isValidRoomName,
+  parseInviteHash,
+  type InviteParams,
+  type SignalingMode
+} from './net/invite'
+import { NetWarsRoom } from './net/room'
 import { GameRenderer } from './render/renderer'
-import { GameUi } from './ui/screens'
+import { GameUi, type MultiplayerUiState } from './ui/screens'
 
 const root = document.getElementById('app')
 if (!root) {
@@ -26,6 +42,11 @@ const hud = new CockpitHud(root)
 const audio = new RetroAudioBackend()
 const keyboard = new KeyboardInput(settings.keyBindings)
 const mouse = new MouseInput()
+
+let mpRoom: NetWarsRoom | null = null
+let mpSession: MultiplayerLoopSession | null = null
+let mpUi: MultiplayerUiState | null = null
+let hiddenSinceMs: number | null = null
 
 function applySettings(next: UserSettings): void {
   settings = next
@@ -41,64 +62,295 @@ function applySettings(next: UserSettings): void {
 }
 
 function syncCaptureState(): void {
-  const inFlight = campaign.phase === 'playing' && !ui.hasOpenModal
+  const inSpFlight = !mpUi && campaign.phase === 'playing' && !ui.hasOpenModal
+  const inMpFlight = mpUi?.view === 'flight' && mpSession !== null && !ui.hasOpenModal
+  const inFlight = inSpFlight || inMpFlight
   keyboard.setFlightActive(inFlight)
   mouse.setFlightActive(inFlight)
-  audio.setPaused(campaign.phase === 'paused')
+  audio.setPaused(!mpUi && campaign.phase === 'paused')
   ui.setPointerLockBanner(inFlight && settings.controlMode !== 'keyboard' && !mouse.isLocked)
 }
 
-const ui = new GameUi(root, campaign, () => settings, {
-  onStartGame(startLevel) {
-    audio.unlock()
-    audio.playEffect(4, 32)
-    campaign.startNewGame(startLevel, settings.graphicsMode === 'lines')
-    syncCaptureState()
-    ui.render()
-  },
-  onBeginFlight() {
-    audio.unlock()
-    audio.playEffect(4, campaign.world?.player.shields ?? 32)
-    campaign.beginFlight()
-    loop.resetAccumulator()
-    syncCaptureState()
-    ui.render()
-    if (settings.controlMode !== 'keyboard') {
-      mouse.requestLock()
-    }
-  },
-  onResume() {
-    audio.unlock()
-    campaign.resume()
-    loop.resetAccumulator()
-    syncCaptureState()
-    ui.render()
-    if (settings.controlMode !== 'keyboard') {
-      mouse.requestLock()
-    }
-  },
-  onAbandon() {
-    campaign.abandonToTitle()
-    syncCaptureState()
-    ui.render()
-  },
-  onNextLevel() {
-    audio.unlock()
-    audio.playEffect(4, campaign.world?.player.shields ?? 32)
-    campaign.advanceToNextLevel(settings.graphicsMode === 'lines')
-    syncCaptureState()
-    ui.render()
-  },
-  onSubmitHighScore(initials) {
-    campaign.submitHighScore(initials)
-    saveHighScores(campaign.highScores)
-    syncCaptureState()
-    ui.render()
-  },
-  onUpdateSettings(next) {
-    applySettings(next)
+function openMultiplayerSetup(prefill?: InviteParams, initialError?: string): void {
+  campaign.abandonToTitle()
+  mpUi = {
+    view: 'lobby',
+    snapshot: null,
+    connecting: false,
+    error: initialError ?? null,
+    inviteUrl: '',
+    draftRoom: prefill?.room ?? generateRoomName(),
+    draftMode: prefill?.mode ?? 'mqtt'
   }
-})
+  syncCaptureState()
+  ui.render()
+}
+
+async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string): Promise<void> {
+  if (!isValidRoomName(invite.room)) {
+    if (mpUi) {
+      mpUi.error = 'Room name must be 1–64 letters, numbers, hyphens, or underscores.'
+      ui.render()
+    }
+    return
+  }
+
+  // Tear down any previous room
+  loop.setMultiplayerSession(null)
+  mpSession = null
+  mpRoom?.leave()
+  mpRoom = null
+
+  const hasInviteTurn = Boolean(invite.turnUrl)
+  const effectiveTurnUrl =
+    invite.mode === 'tab' ? undefined : invite.turnUrl || settings.turnBrokerUrl || undefined
+  const effectiveTurnKey = !effectiveTurnUrl
+    ? undefined
+    : hasInviteTurn && invite.turnUrl !== settings.turnBrokerUrl
+      ? invite.turnKey || undefined
+      : invite.turnKey || settings.turnAccessKey || undefined
+
+  const normalizedInvite: InviteParams = {
+    room: invite.room,
+    mode: invite.mode,
+    password:
+      invite.password ??
+      (invite.mode === 'mqtt' && canEncryptOverMqtt() ? generateRoomPassword() : undefined),
+    ...(effectiveTurnUrl ? { turnUrl: effectiveTurnUrl } : {}),
+    ...(effectiveTurnKey ? { turnKey: effectiveTurnKey } : {})
+  }
+
+  mpUi = {
+    view: 'lobby',
+    snapshot: null,
+    connecting: true,
+    error: noticeOverride ?? null,
+    inviteUrl: buildInviteUrl(window.location.href, normalizedInvite),
+    draftRoom: normalizedInvite.room,
+    draftMode: normalizedInvite.mode
+  }
+  syncCaptureState()
+  ui.render()
+
+  const room = new NetWarsRoom(normalizedInvite, settings.playerName || 'Pilot')
+  mpRoom = room
+
+  room.onUpdate = () => {
+    if (mpRoom !== room || !mpUi) return
+    mpUi.snapshot = room.getUiSnapshot()
+    mpUi.inviteUrl = buildInviteUrl(window.location.href, room.invite)
+    if (mpUi.view === 'lobby' && !ui.hasOpenModal) {
+      const active = document.activeElement
+      const editingInput =
+        active instanceof HTMLInputElement && active.closest('.nw-overlay-root') !== null
+      if (!editingInput) {
+        ui.render()
+      }
+    }
+  }
+
+  room.onSlotEvicted = () => {
+    if (mpRoom !== room || !mpUi) return
+    loop.setMultiplayerSession(null)
+    mpSession = null
+    mpUi.view = 'lobby'
+    mpUi.snapshot = room.getUiSnapshot()
+    syncCaptureState()
+    ui.render()
+  }
+
+  try {
+    await room.connect(effectiveTurnUrl, effectiveTurnKey)
+    if (mpRoom !== room || !mpUi) {
+      room.leave()
+      return
+    }
+    mpUi.connecting = false
+    mpUi.snapshot = room.getUiSnapshot()
+    mpUi.inviteUrl = buildInviteUrl(window.location.href, room.invite)
+    window.history.replaceState(null, '', new URL(mpUi.inviteUrl).hash)
+    ui.render()
+  } catch (err) {
+    if (mpRoom === room) {
+      room.leave()
+      mpRoom = null
+    }
+    if (mpUi) {
+      mpUi.connecting = false
+      mpUi.snapshot = null
+      mpUi.error = err instanceof Error ? err.message : 'Failed to connect to room.'
+      ui.render()
+    }
+  }
+}
+
+function enterMultiplayerFlight(): void {
+  if (!mpRoom || !mpUi) return
+  const isPlayer = mpRoom.role === 'player' && mpRoom.slot >= 0
+  const isSpectator = mpRoom.role === 'spectator'
+  if (!isPlayer && !isSpectator) return
+
+  audio.unlock()
+  audio.playEffect(4, 32)
+  const world = createMultiplayerWorld(
+    mpRoom.selfPeerId,
+    isPlayer ? mpRoom.slot : -1,
+    isSpectator,
+    settings.playerName || 'Pilot'
+  )
+  mpRoom.attachWorld(world)
+  mpSession = {
+    room: mpRoom,
+    world,
+    rng: new BorlandLcgRng((Date.now() & 0x7fffffff) >>> 0),
+    prevWorld: null,
+    lastFlash: null,
+    menuOpen: false
+  }
+  mpUi.view = 'flight'
+  loop.setMultiplayerSession(mpSession)
+  syncCaptureState()
+  ui.render()
+  if (settings.controlMode !== 'keyboard') {
+    mouse.requestLock()
+  }
+}
+
+function returnToMultiplayerLobby(): void {
+  loop.setMultiplayerSession(null)
+  mpSession = null
+  if (mpRoom) {
+    mpRoom.releaseToLobby()
+    if (mpUi) {
+      mpUi.view = 'lobby'
+      mpUi.snapshot = mpRoom.getUiSnapshot()
+    }
+  }
+  syncCaptureState()
+  ui.render()
+}
+
+function leaveMultiplayerRoom(): void {
+  loop.setMultiplayerSession(null)
+  mpSession = null
+  mpRoom?.leave()
+  mpRoom = null
+  mpUi = null
+  hiddenSinceMs = null
+  if (window.location.hash.includes('c=') || window.location.hash.includes('room=')) {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search)
+  }
+  syncCaptureState()
+  ui.render()
+}
+
+function reconnectToLobby(reason: string): void {
+  if (!mpRoom) return
+  const invite = { ...mpRoom.invite }
+  void joinMultiplayerRoom(invite, reason)
+}
+
+const ui = new GameUi(
+  root,
+  campaign,
+  () => settings,
+  () => mpUi,
+  {
+    onStartGame(startLevel) {
+      audio.unlock()
+      audio.playEffect(4, 32)
+      campaign.startNewGame(startLevel, settings.graphicsMode === 'lines')
+      syncCaptureState()
+      ui.render()
+    },
+    onOpenMultiplayer() {
+      audio.unlock()
+      openMultiplayerSetup()
+    },
+    onBeginFlight() {
+      audio.unlock()
+      audio.playEffect(4, campaign.world?.player.shields ?? 32)
+      campaign.beginFlight()
+      loop.resetAccumulator()
+      syncCaptureState()
+      ui.render()
+      if (settings.controlMode !== 'keyboard') {
+        mouse.requestLock()
+      }
+    },
+    onResume() {
+      audio.unlock()
+      campaign.resume()
+      loop.resetAccumulator()
+      syncCaptureState()
+      ui.render()
+      if (settings.controlMode !== 'keyboard') {
+        mouse.requestLock()
+      }
+    },
+    onAbandon() {
+      campaign.abandonToTitle()
+      syncCaptureState()
+      ui.render()
+    },
+    onNextLevel() {
+      audio.unlock()
+      audio.playEffect(4, campaign.world?.player.shields ?? 32)
+      campaign.advanceToNextLevel(settings.graphicsMode === 'lines')
+      syncCaptureState()
+      ui.render()
+    },
+    onSubmitHighScore(initials) {
+      campaign.submitHighScore(initials)
+      saveHighScores(campaign.highScores)
+      syncCaptureState()
+      ui.render()
+    },
+    onUpdateSettings(next) {
+      applySettings(next)
+    },
+    onMpJoinRoom(roomName: string, mode: SignalingMode) {
+      audio.unlock()
+      void joinMultiplayerRoom({ room: roomName, mode })
+    },
+    onMpLeaveRoom() {
+      leaveMultiplayerRoom()
+    },
+    onMpSetPlayerName(name: string) {
+      const clean = name.trim().slice(0, 16) || 'Pilot'
+      applySettings({ ...settings, playerName: clean })
+      mpRoom?.setPlayerName(clean)
+    },
+    onMpClaimSlot(slot: number) {
+      audio.unlock()
+      mpRoom?.claimSlot(slot)
+    },
+    onMpReleaseToLobby() {
+      mpRoom?.releaseToLobby()
+    },
+    onMpStartSpectating() {
+      audio.unlock()
+      mpRoom?.startSpectating()
+    },
+    onMpEnterFlight() {
+      enterMultiplayerFlight()
+    },
+    onMpResumeFlight() {
+      if (!mpSession || !mpUi) return
+      audio.unlock()
+      mpSession.menuOpen = false
+      mpUi.view = 'flight'
+      syncCaptureState()
+      ui.render()
+      if (settings.controlMode !== 'keyboard') {
+        mouse.requestLock()
+      }
+    },
+    onMpReturnToLobby() {
+      returnToMultiplayerLobby()
+    }
+  }
+)
 
 const loop = new GameLoop(
   campaign,
@@ -115,13 +367,35 @@ const loop = new GameLoop(
 )
 
 keyboard.onPauseKey = () => {
-  if (campaign.phase === 'playing' && !ui.hasOpenModal) {
+  if (ui.hasOpenModal) return false
+  if (mpSession && mpUi) {
+    if (mpUi.view === 'flight') {
+      mpSession.menuOpen = true
+      mpUi.view = 'flight_menu'
+      syncCaptureState()
+      ui.render()
+      return true
+    }
+    if (mpUi.view === 'flight_menu') {
+      mpSession.menuOpen = false
+      mpUi.view = 'flight'
+      syncCaptureState()
+      ui.render()
+      if (settings.controlMode !== 'keyboard') {
+        mouse.requestLock()
+      }
+      return true
+    }
+    return false
+  }
+
+  if (campaign.phase === 'playing') {
     campaign.pause()
     syncCaptureState()
     ui.render()
     return true
   }
-  if (campaign.phase === 'paused' && !ui.hasOpenModal) {
+  if (campaign.phase === 'paused') {
     campaign.resume()
     loop.resetAccumulator()
     syncCaptureState()
@@ -140,6 +414,20 @@ keyboard.onEscapeKey = () => {
     syncCaptureState()
     return
   }
+  if (mpSession && mpUi) {
+    if (mpUi.view === 'flight') {
+      mpSession.menuOpen = true
+      mpUi.view = 'flight_menu'
+      syncCaptureState()
+      ui.render()
+    } else if (mpUi.view === 'flight_menu') {
+      mpSession.menuOpen = false
+      mpUi.view = 'flight'
+      syncCaptureState()
+      ui.render()
+    }
+    return
+  }
   if (campaign.phase === 'playing') {
     campaign.pause()
     syncCaptureState()
@@ -154,6 +442,22 @@ keyboard.onEscapeKey = () => {
 
 keyboard.onConfirmKey = () => {
   if (ui.hasOpenModal) return false
+
+  // Multiplayer respawn on Enter when dead & countdown elapsed
+  if (
+    mpSession &&
+    mpUi?.view === 'flight' &&
+    !mpSession.world.spectator &&
+    mpSession.world.player.shields <= 0 &&
+    mpSession.world.player.deathCountdown <= 0
+  ) {
+    respawnMultiplayerPlayer(mpSession.world)
+    audio.playEffect(4, 32)
+    return true
+  }
+
+  if (mpUi) return false
+
   if (campaign.phase === 'level_intro') {
     audio.unlock()
     audio.playEffect(4, campaign.world?.player.shields ?? 32)
@@ -191,7 +495,14 @@ mouse.onPointerLockChange = () => {
 }
 
 mouse.onPointerUnlockDuringFlight = () => {
-  if (campaign.phase === 'playing') {
+  if (mpSession && mpUi?.view === 'flight') {
+    mpSession.menuOpen = true
+    mpUi.view = 'flight_menu'
+    syncCaptureState()
+    ui.render()
+    return
+  }
+  if (!mpUi && campaign.phase === 'playing') {
     campaign.pause()
     syncCaptureState()
     ui.render()
@@ -199,11 +510,34 @@ mouse.onPointerUnlockDuringFlight = () => {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && campaign.phase === 'playing') {
-    campaign.pause()
-    syncCaptureState()
-    ui.render()
+  if (document.hidden) {
+    if (mpRoom) {
+      hiddenSinceMs = Date.now()
+      mpRoom.setAway(true)
+    } else if (campaign.phase === 'playing') {
+      campaign.pause()
+      syncCaptureState()
+      ui.render()
+    }
+  } else if (mpRoom && hiddenSinceMs !== null) {
+    const elapsed = Date.now() - hiddenSinceMs
+    hiddenSinceMs = null
+    if (elapsed > 5000) {
+      reconnectToLobby('Returned after >5s away. Reconnected cleanly — please re-claim a ship.')
+    } else {
+      mpRoom.setAway(false)
+    }
   }
+})
+
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted && mpRoom) {
+    reconnectToLobby('Page restored from browser cache. Reconnected cleanly — please re-claim a ship.')
+  }
+})
+
+window.addEventListener('pagehide', () => {
+  mpRoom?.leave()
 })
 
 window.addEventListener('resize', () => {
@@ -220,5 +554,15 @@ window.addEventListener('keydown', unlockOnce, { once: true })
 keyboard.attach()
 mouse.attach(renderer.canvas)
 applySettings(settings)
-ui.render()
+
+// Auto-join room if opened via an invite link (#room=...)
+const parsedInvite = parseInviteHash(window.location.hash)
+if (parsedInvite.invite) {
+  void joinMultiplayerRoom(parsedInvite.invite)
+} else if (parsedInvite.error) {
+  openMultiplayerSetup(undefined, parsedInvite.error)
+} else {
+  ui.render()
+}
+
 loop.start()
