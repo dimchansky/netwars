@@ -53,6 +53,8 @@ describe('net/slots Lamport slot arbitration', () => {
 
     reg.applyRemoteClaim('peer-2', 3, 1, 'Pilot2')
     expect(reg.getSlot(3)?.peerId).toBe('peer-2')
+    reg.updateHolderName('peer-2', 'AcePilot')
+    expect(reg.getSlot(3)?.name).toBe('AcePilot')
     reg.releasePeer('peer-2')
     expect(reg.getSlot(3)).toBeNull()
   })

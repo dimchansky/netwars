@@ -73,6 +73,7 @@ export interface PeerInfo {
   route: PeerRoute
   lastHeardMs: number
   lastStateStep: number
+  lastScore: number
   sendDivider: number
 }
 
@@ -90,6 +91,7 @@ export interface RoomUiSnapshot {
   selfRole: PeerRole
   selfSlot: number
   slots: (SlotHolder | null)[]
+  slotScores: [number, number, number, number]
   peers: PeerInfo[]
   notice: string | null
 }
@@ -114,6 +116,7 @@ export class NetWarsRoom {
   private selfName: string
   private selfRole: PeerRole = 'lobby'
   private selfSlot = -1
+  private selfScore = 0
   private selfAway = false
   private stepRateHz: RoomStepRateHz = 18
   private stepRateLocked = true
@@ -240,6 +243,7 @@ export class NetWarsRoom {
 
   setPlayerName(name: string): void {
     this.selfName = name.trim().slice(0, 16) || 'Pilot'
+    this.slots?.updateHolderName(this.selfPeerId, this.selfName)
     this.broadcastHello()
     this.onUpdate?.()
   }
@@ -250,6 +254,7 @@ export class NetWarsRoom {
     if (seq === null) return false
     this.selfRole = 'player'
     this.selfSlot = slot
+    this.selfScore = 0
     this.notice = null
     this.ctrlCh?.send(encodeSlotClaim({ slot, claimSeq: seq, name: this.selfName }))
     this.broadcastHello()
@@ -264,6 +269,7 @@ export class NetWarsRoom {
     }
     this.selfSlot = -1
     this.selfRole = 'spectator'
+    this.selfScore = 0
     this.notice = null
     this.broadcastHello()
     this.onUpdate?.()
@@ -276,6 +282,7 @@ export class NetWarsRoom {
     }
     this.selfSlot = -1
     this.selfRole = 'lobby'
+    this.selfScore = 0
     this.selfAway = false
     this.activeWorld = null
     this.broadcastHello()
@@ -340,6 +347,7 @@ export class NetWarsRoom {
    */
   broadcastState(world: MultiplayerWorldState): void {
     if (!this.stateCh || this.selfRole !== 'player' || this.selfSlot < 0) return
+    this.selfScore = world.player.score
     this.sendTick += 1
 
     const shots: WireActiveShot[] = []
@@ -390,6 +398,20 @@ export class NetWarsRoom {
   }
 
   getUiSnapshot(): RoomUiSnapshot {
+    const slots = this.slots ? this.slots.getAllSlots() : [null, null, null, null]
+    const slotScores: [number, number, number, number] = [0, 0, 0, 0]
+    for (let i = 0; i < 4; i++) {
+      const holder = slots[i]
+      if (!holder) continue
+      if (holder.peerId === this.selfPeerId && this.selfRole === 'player' && this.selfSlot === i) {
+        slotScores[i] = this.selfScore
+      } else {
+        const peer = this.peers.get(holder.peerId)
+        if (peer && peer.role === 'player' && peer.slot === i) {
+          slotScores[i] = peer.lastScore
+        }
+      }
+    }
     return {
       roomName: this.invite.room,
       selfPeerId: this.selfPeerId,
@@ -403,7 +425,8 @@ export class NetWarsRoom {
       discoveryReady: this.discoveryReady,
       selfRole: this.selfRole,
       selfSlot: this.selfSlot,
-      slots: this.slots ? this.slots.getAllSlots() : [null, null, null, null],
+      slots,
+      slotScores,
       peers: Array.from(this.peers.values()),
       notice: this.notice
     }
@@ -431,6 +454,7 @@ export class NetWarsRoom {
     this.ctrlCh = null
     this.peers.clear()
     this.busyUnreliable.clear()
+    this.selfScore = 0
     this.activeWorld = null
   }
 
@@ -463,6 +487,7 @@ export class NetWarsRoom {
       route: 'unknown',
       lastHeardMs: now,
       lastStateStep: 0,
+      lastScore: 0,
       sendDivider: 1
     })
     this.broadcastHello(peerId)
@@ -522,11 +547,14 @@ export class NetWarsRoom {
         if (msg.role === 'player' && msg.slot >= 0 && msg.slot <= 3 && this.slots) {
           const res = this.slots.applyRemoteClaim(from, msg.slot, msg.claimSeq, peer.name)
           if (res.winnerPeerId === from) {
+            if (peer.slot !== msg.slot) peer.lastScore = 0
             peer.role = 'player'
             peer.slot = msg.slot
+            this.slots.updateHolderName(from, peer.name)
           } else {
             peer.role = 'lobby'
             peer.slot = -1
+            peer.lastScore = 0
           }
           if (res.selfEvicted) {
             this.handleSelfEvicted(msg.slot, peer.name)
@@ -534,6 +562,7 @@ export class NetWarsRoom {
         } else {
           peer.role = msg.role === 'spectator' ? 'spectator' : 'lobby'
           peer.slot = -1
+          peer.lastScore = 0
           this.slots?.observeClock(msg.claimSeq)
           this.slots?.releasePeer(from)
         }
@@ -549,6 +578,7 @@ export class NetWarsRoom {
           peer.role = 'player'
           peer.slot = msg.slot
           peer.lastStateStep = 0
+          peer.lastScore = 0
         }
         if (res.selfEvicted) {
           this.handleSelfEvicted(msg.slot, peer.name)
@@ -563,6 +593,7 @@ export class NetWarsRoom {
           peer.slot = -1
           peer.role = 'lobby'
           peer.lastStateStep = 0
+          peer.lastScore = 0
         }
         if (this.activeWorld && this.activeWorld.peers[msg.slot]?.peerId === from) {
           this.activeWorld.peers[msg.slot] = null
@@ -633,6 +664,11 @@ export class NetWarsRoom {
       if (!peer.compatible || peer.role !== 'player' || peer.slot !== msg.slot) return
       if (msg.step <= peer.lastStateStep) return
       peer.lastStateStep = msg.step
+      const prevScore = peer.lastScore
+      peer.lastScore = msg.score
+      if (msg.score !== prevScore) {
+        this.onUpdate?.()
+      }
 
       if (this.activeWorld) {
         applyRemotePeerSnapshot(this.activeWorld, from, peer.name, {
@@ -657,6 +693,7 @@ export class NetWarsRoom {
   private handleSelfEvicted(slot: number, winnerName: string): void {
     this.selfRole = 'lobby'
     this.selfSlot = -1
+    this.selfScore = 0
     this.activeWorld = null
     this.ctrlCh?.send(encodeSlotRelease(slot))
     this.notice = `Slot ${slot + 1} was claimed first by ${winnerName}. Returned to lobby.`

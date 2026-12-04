@@ -191,12 +191,14 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     if (mpRoom !== room || !mpUi) return
     mpUi.snapshot = room.getUiSnapshot()
     mpUi.inviteUrl = buildInviteUrl(window.location.href, room.invite)
-    if (mpUi.view === 'lobby' && !ui.hasOpenModal) {
+    if ((mpUi.view === 'lobby' || mpUi.view === 'name_entry') && !ui.hasOpenModal) {
       const active = document.activeElement
       const editingInput =
         active instanceof HTMLInputElement && active.closest('.nw-overlay-root') !== null
       if (!editingInput) {
         ui.render()
+      } else if (mpUi.view === 'name_entry' && mpUi.snapshot) {
+        ui.updateMpNameEntryScores(mpUi.snapshot)
       }
     }
   }
@@ -405,10 +407,22 @@ const ui = new GameUi(
     },
     onMpClaimSlot(slot: number) {
       audio.unlock()
-      mpRoom?.claimSlot(slot)
+      if (!mpRoom || !mpUi) return
+      if (mpRoom.claimSlot(slot)) {
+        audio.playEffect(4, 32)
+        mpUi.view = 'name_entry'
+        mpUi.snapshot = mpRoom.getUiSnapshot()
+        syncCaptureState()
+        ui.render()
+      }
     },
     onMpReleaseToLobby() {
-      mpRoom?.releaseToLobby()
+      if (!mpRoom || !mpUi) return
+      mpRoom.releaseToLobby()
+      mpUi.view = 'lobby'
+      mpUi.snapshot = mpRoom.getUiSnapshot()
+      syncCaptureState()
+      ui.render()
     },
     onMpStartSpectating() {
       audio.unlock()
@@ -454,7 +468,7 @@ const loop = new GameLoop(
     syncCaptureState()
     ui.render()
   },
-  () => ui.collectMenuModelSlots()
+  () => ui.getMenuRenderState()
 )
 
 keyboard.onMenuKey = (code) => {
@@ -523,7 +537,20 @@ keyboard.onEscapeKey = () => {
     }
     return
   }
-  if (mpUi) return
+  if (mpUi) {
+    if (mpUi.view === 'name_entry') {
+      if (mpRoom) {
+        mpRoom.releaseToLobby()
+        mpUi.view = 'lobby'
+        mpUi.snapshot = mpRoom.getUiSnapshot()
+        syncCaptureState()
+        ui.render()
+      }
+    } else if (mpUi.view === 'lobby') {
+      leaveMultiplayerRoom()
+    }
+    return
+  }
   if (ui.handleMenuEscape()) return
   if (campaign.phase === 'playing') {
     campaign.pause()
@@ -538,7 +565,13 @@ keyboard.onEscapeKey = () => {
 }
 
 keyboard.onConfirmKey = () => {
-  if (ui.hasOpenModal) return false
+  if (ui.hasOpenModal) {
+    if (ui.closeRetroModalOnEnter()) {
+      syncCaptureState()
+      return true
+    }
+    return false
+  }
 
   // Multiplayer respawn on Enter when dead & countdown elapsed
   if (
@@ -553,8 +586,6 @@ keyboard.onConfirmKey = () => {
     return true
   }
 
-  if (mpUi) return false
-
   const activeEl = document.activeElement
   if (activeEl instanceof HTMLElement && activeEl.dataset.menuUtility === 'true') {
     return false
@@ -563,6 +594,8 @@ keyboard.onConfirmKey = () => {
   if (ui.handleMenuConfirm()) {
     return true
   }
+
+  if (mpUi) return false
 
   if (campaign.phase === 'level_intro') {
     audio.unlock()

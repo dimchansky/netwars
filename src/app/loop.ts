@@ -22,6 +22,11 @@ import type { GameRenderer, MenuModelSlot } from '../render/renderer'
 import type { CampaignPhase, SinglePlayerCampaign } from './campaign'
 import type { UserSettings } from './settings'
 
+export interface MenuRenderState {
+  slots: MenuModelSlot[]
+  showStars: boolean
+}
+
 function isMenuRenderPhase(phase: CampaignPhase): boolean {
   return (
     phase === 'title' ||
@@ -71,7 +76,10 @@ export class GameLoop {
     private readonly gyro: GyroInput,
     private getSettings: () => UserSettings,
     onPhaseChange: () => void,
-    private readonly getMenuSlots: () => MenuModelSlot[] = () => []
+    private readonly getMenuRenderState: () => MenuRenderState = () => ({
+      slots: [],
+      showStars: false
+    })
   ) {
     this.onPhaseChange = onPhaseChange
   }
@@ -119,7 +127,7 @@ export class GameLoop {
     const phase = this.campaign.phase
 
     if (isMenuRenderPhase(phase)) {
-      this.renderMenuFrame(now, phase)
+      this.renderMenuFrame(now)
       return
     }
 
@@ -154,7 +162,7 @@ export class GameLoop {
 
     // Re-check phase after stepping so playing -> level_complete never flashes 1 frame of world+HUD
     if (isMenuRenderPhase(this.campaign.phase)) {
-      this.renderMenuFrame(now, this.campaign.phase)
+      this.renderMenuFrame(now)
       return
     }
 
@@ -251,12 +259,12 @@ export class GameLoop {
     })
   }
 
-  private renderMenuFrame(now: number, phase: CampaignPhase): void {
+  private renderMenuFrame(now: number): void {
     this.touch.setDeathConfirmPrompt('none')
     this.hud.clear()
-    const slots = this.getMenuSlots()
+    const { slots, showStars } = this.getMenuRenderState()
     if (slots.length > 0) {
-      this.renderer.renderMenuSlots(slots, now / 1000, phase === 'title')
+      this.renderer.renderMenuSlots(slots, now / 1000, showStars)
     } else {
       this.renderer.renderTitle(now / 1000)
     }

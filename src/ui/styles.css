@@ -777,6 +777,7 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
 }
@@ -785,6 +786,7 @@ body,
 .nw-topbar-right {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   color: var(--nw-accent);
   font-size: 0.82rem;
@@ -1246,5 +1248,438 @@ body,
   .nw-retro-prompt {
     padding: 4px 14px;
     font-size: 0.86rem;
+  }
+}
+
+/* ============================================================================
+ * Phase 7: Authentic Multiplayer 3D Lobby, Name/Score, Retro F1 Help & High Scores
+ * ============================================================================ */
+
+.nw-retro-solid {
+  background: #000000;
+}
+
+.nw-retro-menubar {
+  position: relative;
+  z-index: 3;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 10px;
+  background: #6a1010;
+  border-bottom: 1px solid rgba(255, 85, 85, 0.45);
+  flex-shrink: 0;
+}
+
+.nw-retro-menubar .nw-topbar-btn {
+  background: transparent;
+  border-color: transparent;
+  color: #ffffff;
+  padding: 3px 8px;
+}
+
+.nw-retro-menubar .nw-topbar-btn:hover,
+.nw-retro-menubar .nw-topbar-btn:focus-visible,
+.nw-retro-menubar .nw-topbar-btn.active {
+  border-color: var(--nw-hi);
+  color: var(--nw-hi);
+  background: rgba(0, 0, 0, 0.35);
+}
+
+/* --- MP Step 1: Compact Retro Room Connect --- */
+
+.nw-mp-connect-slot {
+  width: min(300px, 64vw);
+  height: clamp(84px, 20dvh, 180px);
+}
+
+.nw-mp-connect-form {
+  position: relative;
+  z-index: 2;
+  width: min(460px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 18px;
+  background: rgba(8, 10, 16, 0.86);
+  border: 1px solid rgba(255, 85, 85, 0.45);
+  border-radius: 6px;
+}
+
+/* --- MP Step 2: Authentic 3D 4-Ship Lobby --- */
+
+.nw-retro-mp-lobby {
+  padding-top: max(0px, env(safe-area-inset-top));
+}
+
+.nw-mp-status-wrap {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 1040px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  flex-shrink: 0;
+}
+
+.nw-mp-lobby-heading {
+  font-size: clamp(0.85rem, 1.9vh, 1.05rem);
+}
+
+.nw-badges-center {
+  justify-content: center;
+  margin-bottom: 0;
+}
+
+.nw-mp-ship-grid {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 1040px;
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  align-items: center;
+  gap: clamp(8px, 2vw, 22px);
+  padding: 6px 0;
+}
+
+.nw-mp-ship-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(6px, 1.4vh, 12px);
+  min-width: 0;
+}
+
+.nw-mp-player-label {
+  color: var(--nw-accent);
+  font-size: clamp(0.82rem, 2vh, 1.08rem);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.nw-mp-ship-frame {
+  width: 100%;
+  max-width: 210px;
+  aspect-ratio: 1 / 1;
+  max-height: clamp(104px, 30dvh, 210px);
+  border: 2px solid transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.08s ease;
+}
+
+.nw-mp-ship-cell.selected .nw-mp-ship-frame {
+  border-color: var(--nw-hi);
+}
+
+.nw-mp-ship-slot {
+  width: 100%;
+  height: 100%;
+}
+
+.nw-mp-slot-btn {
+  appearance: none;
+  background: transparent;
+  border: 1px solid rgba(255, 85, 85, 0.35);
+  border-radius: 3px;
+  color: var(--nw-accent);
+  font-family: var(--nw-font-mono);
+  font-size: clamp(0.76rem, 1.8vh, 0.96rem);
+  letter-spacing: 0.05em;
+  padding: 5px 12px;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nw-mp-slot-btn:hover:not(:disabled),
+.nw-mp-slot-btn:focus-visible {
+  outline: none;
+  border-color: var(--nw-hi);
+  color: var(--nw-hi);
+  background: rgba(85, 255, 85, 0.08);
+}
+
+.nw-mp-slot-btn:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.nw-mp-slot-btn.occupied {
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #e6ecf7;
+}
+
+.nw-mp-lobby-footer {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 1040px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.nw-retro-prompt-hi {
+  color: var(--nw-hi);
+  border-color: var(--nw-hi);
+}
+
+.nw-mp-peers-bar {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.nw-mp-peers-table {
+  width: min(640px, 100%);
+  margin-bottom: 0;
+  background: rgba(0, 0, 0, 0.85);
+}
+
+/* --- MP Step 3: Authentic Name & Live Score Screen --- */
+
+.nw-mp-name-form {
+  position: relative;
+  z-index: 2;
+  width: min(520px, 100%);
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: clamp(8px, 2vh, 18px);
+}
+
+.nw-retro-underline-input {
+  width: min(260px, 76vw);
+  background: rgba(0, 0, 0, 0.45);
+  border: none;
+  border-bottom: 2px solid var(--nw-hi);
+  color: #ffffff;
+  font-family: var(--nw-font-mono);
+  font-size: clamp(1rem, 2.6vh, 1.35rem);
+  letter-spacing: 0.08em;
+  text-align: center;
+  padding: 6px 8px;
+}
+
+.nw-retro-underline-input:focus {
+  outline: none;
+  background: rgba(85, 255, 85, 0.08);
+}
+
+.nw-mp-score-table {
+  width: min(360px, 86vw);
+  display: flex;
+  flex-direction: column;
+  gap: clamp(8px, 2vh, 18px);
+}
+
+.nw-mp-score-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  color: var(--nw-accent);
+  font-size: clamp(0.92rem, 2.3vh, 1.18rem);
+  letter-spacing: 0.06em;
+  text-shadow: 0 0 8px rgba(0, 0, 0, 0.95);
+}
+
+.nw-mp-score-row.self {
+  color: #ffffff;
+}
+
+/* --- Retro F1 Help Screen (Green on Black) --- */
+
+.nw-retro-help {
+  color: var(--nw-hi);
+}
+
+.nw-help-body {
+  width: min(760px, 100%);
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: clamp(10px, 2.2vh, 22px);
+  padding: 6px 0;
+}
+
+.nw-help-heading {
+  margin: 0;
+  color: var(--nw-hi);
+  font-size: clamp(1rem, 2.5vh, 1.32rem);
+  letter-spacing: 0.08em;
+  text-align: center;
+}
+
+.nw-help-list {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(5px, 1.2vh, 11px);
+}
+
+.nw-help-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  font-size: clamp(0.76rem, 1.95vh, 1.02rem);
+  letter-spacing: 0.04em;
+}
+
+.nw-help-keys {
+  color: var(--nw-hi);
+  font-weight: 700;
+}
+
+.nw-help-action {
+  color: var(--nw-hi);
+  text-align: right;
+}
+
+.nw-help-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: center;
+  font-size: clamp(0.74rem, 1.8vh, 0.96rem);
+  color: var(--nw-hi);
+}
+
+.nw-help-notes p {
+  margin: 0;
+}
+
+.nw-help-close {
+  color: var(--nw-hi);
+}
+
+/* --- Retro High Score Table & Initials Entry --- */
+
+.nw-hiscores-list {
+  width: min(520px, 100%);
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: clamp(4px, 1.2vh, 12px);
+}
+
+.nw-hiscores-row {
+  display: grid;
+  grid-template-columns: 96px 1fr 56px;
+  align-items: center;
+  gap: 10px;
+  color: var(--nw-accent);
+  font-size: clamp(0.95rem, 2.4vh, 1.28rem);
+  letter-spacing: 0.06em;
+}
+
+.nw-hiscores-score {
+  font-weight: 800;
+  text-align: right;
+}
+
+.nw-hiscores-dots {
+  overflow: hidden;
+  white-space: nowrap;
+  text-align: center;
+  opacity: 0.7;
+}
+
+.nw-hiscores-initials {
+  font-weight: 700;
+  text-align: left;
+}
+
+.nw-initials-form {
+  width: min(460px, 100%);
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(12px, 2.6vh, 24px);
+}
+
+.nw-retro-initials-input {
+  width: 140px;
+  text-transform: uppercase;
+  font-size: clamp(1.3rem, 3.6vh, 1.8rem);
+  letter-spacing: 0.25em;
+}
+
+/* --- Phase 7 Mobile Portrait (< 560px) --- */
+
+@media (max-width: 560px) {
+  .nw-mp-ship-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .nw-mp-ship-frame {
+    max-width: 140px;
+    max-height: 120px;
+  }
+  .nw-help-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    font-size: 0.72rem;
+  }
+  .nw-help-keys,
+  .nw-help-action {
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  .nw-hiscores-row {
+    grid-template-columns: 76px 1fr 48px;
+    font-size: 0.9rem;
+  }
+}
+
+/* --- Phase 7 Mobile Landscape (max-height: 500px) --- */
+
+@media (max-height: 500px) {
+  .nw-mp-ship-frame {
+    max-height: 112px;
+  }
+  .nw-mp-connect-slot {
+    height: 72px;
+  }
+  .nw-mp-connect-form {
+    padding: 10px 14px;
+    gap: 5px;
+  }
+  .nw-help-body {
+    gap: 6px;
+  }
+  .nw-help-list {
+    gap: 3px;
+  }
+  .nw-help-row {
+    font-size: 0.72rem;
+  }
+  .nw-help-notes {
+    font-size: 0.7rem;
+    gap: 3px;
   }
 }

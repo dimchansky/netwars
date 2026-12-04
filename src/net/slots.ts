@@ -97,6 +97,15 @@ export class SlotRegistry {
     return { selfEvicted: false, winnerPeerId: current.peerId }
   }
 
+  updateHolderName(peerId: string, name: string): void {
+    for (let i = 0; i < 4; i++) {
+      const s = this.slots[i]
+      if (s && s.peerId === peerId) {
+        s.name = name
+      }
+    }
+  }
+
   releaseSlot(peerId: string, slot: number): void {
     if (slot >= 0 && slot <= 3 && this.slots[slot]?.peerId === peerId) {
       this.slots[slot] = null

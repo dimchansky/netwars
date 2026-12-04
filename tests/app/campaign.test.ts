@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   defaultHighScores,
+  getHighScoreRank,
   getLevelIntroRows,
   insertHighScore,
   qualifiesForHighScore,
@@ -83,6 +84,13 @@ describe('SinglePlayerCampaign (ch14-state.html / src/screens.c)', () => {
     const updated = insertHighScore(table, 'nw', 15000)
     expect(updated[0]).toEqual({ initials: 'NW', score: 15000 })
     expect(updated).toHaveLength(10)
+
+    // getHighScoreRank matches insertHighScore's stable descending sort (including ties)
+    expect(getHighScoreRank(15000, table)).toBe(1)
+    expect(getHighScoreRank(9000, table)).toBe(3) // 10000 and 9000 are >= 9000
+    expect(getHighScoreRank(1001, table)).toBe(10)
+    const tied = insertHighScore(table, 'tie', 9000)
+    expect(tied[getHighScoreRank(9000, table) - 1]).toEqual({ initials: 'TIE', score: 9000 })
   })
 
   it('supports authentic 4-screen menu flow transitions and mid-campaign Esc from level_intro', () => {

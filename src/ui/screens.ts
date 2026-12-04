@@ -6,12 +6,14 @@
  */
 
 import {
+  getHighScoreRank,
   getLevelIntroRows,
   MAX_START_LEVEL,
   MIN_START_LEVEL,
   type CampaignPhase,
   type SinglePlayerCampaign
 } from '../app/campaign'
+import type { MenuRenderState } from '../app/loop'
 import {
   isFullscreen,
   isFullscreenSupported,
@@ -28,6 +30,33 @@ import type { SignalingMode } from '../net/invite'
 import type { RoomUiSnapshot } from '../net/room'
 import type { MenuModelSlot } from '../render/renderer'
 
+/** Format KeyboardEvent.code strings into concise retro key labels (e.g. ArrowUp -> UP). */
+export function formatKeyCodes(codes: readonly string[]): string {
+  if (codes.length === 0) return 'UNBOUND'
+  const labels: string[] = []
+  for (const code of codes) {
+    let label: string
+    if (code === 'ArrowUp') label = 'UP'
+    else if (code === 'ArrowDown') label = 'DOWN'
+    else if (code === 'ArrowLeft') label = 'LEFT'
+    else if (code === 'ArrowRight') label = 'RIGHT'
+    else if (code === 'ShiftLeft' || code === 'ShiftRight') label = 'SHIFT'
+    else if (code === 'ControlLeft' || code === 'ControlRight') label = 'CTRL'
+    else if (code === 'Space') label = 'SPACE'
+    else if (code === 'Enter') label = 'ENTER'
+    else if (code === 'NumpadAdd') label = 'NUM +'
+    else if (code === 'NumpadSubtract') label = 'NUM -'
+    else if (code === 'Equal') label = '='
+    else if (code === 'Minus') label = '-'
+    else if (code.startsWith('Key')) label = code.slice(3)
+    else if (code.startsWith('Digit')) label = code.slice(5)
+    else if (code.startsWith('Numpad')) label = `NUM ${code.slice(6)}`
+    else label = code.toUpperCase()
+    if (!labels.includes(label)) labels.push(label)
+  }
+  return labels.join(' / ')
+}
+
 export type ModalView = 'none' | 'settings' | 'high_scores' | 'controls'
 type SettingsTab = 'general' | 'controls' | 'mobile' | 'network'
 
@@ -39,7 +68,7 @@ const SETTINGS_TABS: readonly { id: SettingsTab; label: string }[] = [
 ]
 
 export interface MultiplayerUiState {
-  view: 'lobby' | 'flight' | 'flight_menu'
+  view: 'lobby' | 'name_entry' | 'flight' | 'flight_menu'
   snapshot: RoomUiSnapshot | null
   connecting: boolean
   error: string | null
@@ -90,23 +119,27 @@ const KEY_LABELS: Record<KeyName, string> = {
   zoom_out: 'Radar Zoom Out'
 }
 
-const SLOT_COLORS = ['#55ff55', '#22aa22', '#5555ff', '#2244aa']
-
 export class GameUi {
   private readonly root: HTMLDivElement
   private readonly banner: HTMLDivElement
   private titleSelection: 0 | 1 = 0
   private startLevel = 1
+  private mpSlotSelection = 0
+  private mpPeersExpanded = false
   private lastRenderedPhase: CampaignPhase | null = null
   private slotElements: HTMLElement[] = []
   private titleOptionBtns: HTMLButtonElement[] = []
   private levelOptionBtns: HTMLButtonElement[] = []
+  private mpSlotCells: HTMLElement[] = []
+  private mpScoreNameEls: HTMLElement[] = []
+  private mpScoreValEls: HTMLElement[] = []
+  private mpNameInputEl: HTMLInputElement | null = null
+  private mpClaimPromptBtn: HTMLButtonElement | null = null
   private modal: ModalView = 'none'
   private settingsTab: SettingsTab = 'general'
   private settingsScrollTop = 0
   private flushPendingInputs: (() => void) | null = null
   private listeningKey: KeyName | null = null
-  private copiedFeedback = false
   private pointerLockBanner = false
   private contextLostBanner = false
   private readonly handleRemapKey: (e: KeyboardEvent) => void
@@ -173,10 +206,11 @@ export class GameUi {
   }
 
   openModal(modal: ModalView): void {
+    this.flushPendingInputs?.()
+    this.flushPendingInputs = null
     this.modal = modal
     this.listeningKey = null
     this.settingsScrollTop = 0
-    this.flushPendingInputs = null
     this.render()
   }
 
@@ -193,9 +227,16 @@ export class GameUi {
     return this.modal !== 'none'
   }
 
-  /** Collect live bounding boxes for currently visible 3D menu model slots (no DOM queries). */
-  collectMenuModelSlots(): MenuModelSlot[] {
-    if (this.modal !== 'none' || this.getMpState() !== null) return []
+  /** Close retro Help or High Scores modals when Enter is pressed (src/screens.c L238). */
+  closeRetroModalOnEnter(): boolean {
+    if (this.modal === 'controls' || this.modal === 'high_scores') {
+      this.closeModal()
+      return true
+    }
+    return false
+  }
+
+  private readSlotRects(): MenuModelSlot[] {
     const slots: MenuModelSlot[] = []
     for (const node of this.slotElements) {
       const model = node.dataset.model as ModelName | undefined
@@ -212,11 +253,68 @@ export class GameUi {
     return slots
   }
 
-  /** Handle keyboard navigation keys on authentic retro menus. */
-  handleMenuKey(code: string): boolean {
-    if (this.modal !== 'none' || this.getMpState() !== null) return false
-    const phase = this.campaign.phase
+  /** Return live 3D menu slots and starfield flag for GameLoop.renderMenuFrame(). */
+  getMenuRenderState(): MenuRenderState {
+    if (this.modal !== 'none') {
+      return { slots: [], showStars: false }
+    }
+    const mp = this.getMpState()
+    if (mp) {
+      if (mp.view === 'lobby' && !mp.snapshot) {
+        return { slots: this.readSlotRects(), showStars: true }
+      }
+      if ((mp.view === 'lobby' && mp.snapshot) || mp.view === 'name_entry') {
+        return { slots: this.readSlotRects(), showStars: false }
+      }
+      return { slots: [], showStars: false }
+    }
+    return {
+      slots: this.readSlotRects(),
+      showStars: this.campaign.phase === 'title'
+    }
+  }
 
+  /**
+   * Update the 4-slot live score/name rows on MP Name Entry in-place so incoming
+   * peer updates never rebuild DOM or disturb the focused name `<input>`.
+   */
+  updateMpNameEntryScores(snap: RoomUiSnapshot): void {
+    if (this.mpScoreNameEls.length !== 4 || this.mpScoreValEls.length !== 4) return
+    for (let i = 0; i < 4; i++) {
+      const holder = snap.slots[i]
+      const nameEl = this.mpScoreNameEls[i]!
+      const valEl = this.mpScoreValEls[i]!
+      const isSelf = snap.selfRole === 'player' && snap.selfSlot === i
+      const liveInputName = isSelf && this.mpNameInputEl ? this.mpNameInputEl.value.trim() : ''
+      nameEl.textContent = liveInputName || holder?.name || `PLAYER ${i + 1}`
+      valEl.textContent = String(snap.slotScores[i] ?? 0)
+    }
+  }
+
+  /** Handle keyboard navigation keys on authentic retro menus (SP & MP). */
+  handleMenuKey(code: string): boolean {
+    if (this.modal !== 'none') return false
+    const mp = this.getMpState()
+
+    if (mp) {
+      if (code === 'F1' && (mp.view === 'lobby' || mp.view === 'name_entry')) {
+        this.openModal('controls')
+        return true
+      }
+      if (mp.view === 'lobby' && mp.snapshot) {
+        if (code === 'ArrowLeft' || code === 'KeyA') {
+          this.setMpSlotSelection((this.mpSlotSelection + 3) % 4)
+          return true
+        }
+        if (code === 'ArrowRight' || code === 'KeyD') {
+          this.setMpSlotSelection((this.mpSlotSelection + 1) % 4)
+          return true
+        }
+      }
+      return false
+    }
+
+    const phase = this.campaign.phase
     if (code === 'F1' && (phase === 'title' || phase === 'briefing')) {
       this.openModal('controls')
       return true
@@ -256,9 +354,32 @@ export class GameUi {
 
   /** Handle Enter confirmation on retro menu screens (respecting focused utility buttons). */
   handleMenuConfirm(): boolean {
-    if (this.modal !== 'none' || this.getMpState() !== null) return false
+    if (this.modal !== 'none') return false
     const active = document.activeElement
     if (active instanceof HTMLElement && active.dataset.menuUtility === 'true') {
+      return false
+    }
+
+    const mp = this.getMpState()
+    if (mp) {
+      if (mp.view === 'lobby' && mp.snapshot) {
+        if (mp.snapshot.selfRole === 'spectator') {
+          this.callbacks.onMpEnterFlight()
+          return true
+        }
+        if (mp.snapshot.discoveryReady && mp.snapshot.slots[this.mpSlotSelection] === null) {
+          this.callbacks.onMpClaimSlot(this.mpSlotSelection)
+          return true
+        }
+        return false
+      }
+      if (mp.view === 'name_entry') {
+        if (this.mpNameInputEl) {
+          this.callbacks.onMpSetPlayerName(this.mpNameInputEl.value)
+        }
+        this.callbacks.onMpEnterFlight()
+        return true
+      }
       return false
     }
 
@@ -299,6 +420,22 @@ export class GameUi {
       return true
     }
     return false
+  }
+
+  private setMpSlotSelection(next: number): void {
+    const clamped = ((next % 4) + 4) % 4
+    if (this.mpSlotSelection === clamped) return
+    this.mpSlotSelection = clamped
+    for (let i = 0; i < this.mpSlotCells.length; i++) {
+      const cell = this.mpSlotCells[i]!
+      const selected = i === clamped
+      cell.classList.toggle('selected', selected)
+      cell.setAttribute('aria-current', selected ? 'true' : 'false')
+    }
+    const snap = this.getMpState()?.snapshot
+    if (this.mpClaimPromptBtn && snap) {
+      this.mpClaimPromptBtn.disabled = !snap.discoveryReady || snap.slots[clamped] !== null
+    }
   }
 
   private setTitleSelection(next: 0 | 1): void {
@@ -351,6 +488,11 @@ export class GameUi {
     this.slotElements = []
     this.titleOptionBtns = []
     this.levelOptionBtns = []
+    this.mpSlotCells = []
+    this.mpScoreNameEls = []
+    this.mpScoreValEls = []
+    this.mpNameInputEl = null
+    this.mpClaimPromptBtn = null
 
     if (this.modal === 'settings') {
       this.root.className = 'nw-overlay-root active'
@@ -358,12 +500,12 @@ export class GameUi {
       return
     }
     if (this.modal === 'high_scores') {
-      this.root.className = 'nw-overlay-root active'
+      this.root.className = 'nw-overlay-root active nw-retro-root'
       this.renderHighScores()
       return
     }
     if (this.modal === 'controls') {
-      this.root.className = 'nw-overlay-root active'
+      this.root.className = 'nw-overlay-root active nw-retro-root'
       this.renderControls()
       return
     }
@@ -374,10 +516,14 @@ export class GameUi {
         this.root.className = 'nw-overlay-root'
         return
       }
-      this.root.className = 'nw-overlay-root active'
       if (mp.view === 'lobby') {
+        this.root.className = 'nw-overlay-root active nw-retro-root'
         this.renderMultiplayerLobby(mp)
+      } else if (mp.view === 'name_entry') {
+        this.root.className = 'nw-overlay-root active nw-retro-root'
+        this.renderMultiplayerNameEntry(mp)
       } else {
+        this.root.className = 'nw-overlay-root active'
         this.renderMultiplayerFlightMenu(mp)
       }
       return
@@ -421,7 +567,7 @@ export class GameUi {
         this.renderLevelComplete()
         break
       case 'high_score_entry':
-        this.root.className = 'nw-overlay-root active'
+        this.root.className = 'nw-overlay-root active nw-retro-root'
         this.renderHighScoreEntry()
         break
     }
@@ -523,7 +669,7 @@ export class GameUi {
     const right = el('div', 'nw-topbar-right')
     right.appendChild(this.makeUtilityButton('High Scores', () => this.openModal('high_scores')))
     right.appendChild(this.makeUtilityButton('Settings', () => this.openModal('settings')))
-    right.appendChild(this.makeUtilityButton('Controls', () => this.openModal('controls')))
+    right.appendChild(this.makeUtilityButton('Press F1 for help', () => this.openModal('controls')))
     topbar.appendChild(left)
     topbar.appendChild(right)
     screen.appendChild(topbar)
@@ -642,27 +788,52 @@ export class GameUi {
     this.root.appendChild(screen)
   }
 
-  private renderMultiplayerLobby(mp: MultiplayerUiState): void {
-    const card = el('div', 'nw-card nw-card-wide')
-    card.appendChild(el('h2', 'nw-heading', 'MULTIPLAYER LOBBY'))
+  private makeCopyInviteButton(inviteUrl: string): HTMLButtonElement {
+    const btn = this.makeUtilityButton('Copy Invite', () => {
+      void navigator.clipboard?.writeText(inviteUrl).catch(() => undefined)
+      btn.textContent = 'Copied!'
+      window.setTimeout(() => {
+        if (btn.isConnected) btn.textContent = 'Copy Invite'
+      }, 1500)
+    })
+    return btn
+  }
 
+  private renderMultiplayerLobby(mp: MultiplayerUiState): void {
     const s = this.getSettings()
     const snap = mp.snapshot
 
-    if (mp.error) {
-      card.appendChild(el('div', 'nw-notice', mp.error))
-    }
-    if (snap?.notice) {
-      card.appendChild(el('div', 'nw-notice', snap.notice))
-    }
-
-    // Not yet connected — room setup form
+    // Step 1: Compact Retro Room Connect (skipped automatically on #c=... / #room=... links)
     if (!snap) {
+      const screen = el('div', 'nw-retro-screen nw-retro-mp-connect')
+
+      const topbar = el('div', 'nw-topbar')
+      const left = el('div', 'nw-topbar-left')
+      left.appendChild(
+        this.makeUtilityButton('← Back (ESC)', () => this.callbacks.onMpLeaveRoom(), 'mp-leave-btn')
+      )
+      const right = el('div', 'nw-topbar-right')
+      right.appendChild(this.makeUtilityButton('Settings', () => this.openModal('settings')))
+      right.appendChild(
+        this.makeUtilityButton('Press F1 for help', () => this.openModal('controls'))
+      )
+      topbar.appendChild(left)
+      topbar.appendChild(right)
+      screen.appendChild(topbar)
+
+      screen.appendChild(el('h2', 'nw-retro-heading', 'MULTIPLAYER LOBBY'))
+      screen.appendChild(
+        this.registerSlot('player_ship_0', 'title', 'nw-model-slot nw-mp-connect-slot', 1.1)
+      )
+
+      const form = el('form', 'nw-mp-connect-form')
+      if (mp.error) {
+        form.appendChild(el('div', 'nw-notice', mp.error))
+      }
+
       let roomVal = mp.draftRoom
       let modeVal: SignalingMode = mp.draftMode
       let nameVal = s.playerName || 'Pilot'
-      let turnUrlVal = s.turnBrokerUrl
-      let turnKeyVal = s.turnAccessKey
 
       const nameRow = el('div', 'nw-field')
       nameRow.appendChild(el('span', '', 'Pilot Callsign'))
@@ -675,7 +846,7 @@ export class GameUi {
         nameVal = nameInput.value
       })
       nameRow.appendChild(nameInput)
-      card.appendChild(nameRow)
+      form.appendChild(nameRow)
 
       const roomRow = el('div', 'nw-field')
       roomRow.appendChild(el('span', '', 'Room Name'))
@@ -688,9 +859,9 @@ export class GameUi {
         roomVal = roomInput.value
       })
       roomRow.appendChild(roomInput)
-      card.appendChild(roomRow)
+      form.appendChild(roomRow)
 
-      card.appendChild(
+      form.appendChild(
         selectField(
           'Signaling',
           modeVal,
@@ -704,83 +875,65 @@ export class GameUi {
         )
       )
 
-      const turnRow = el('div', 'nw-field')
-      turnRow.appendChild(el('span', '', 'TURN Broker URL (optional)'))
-      const turnInput = document.createElement('input')
-      turnInput.type = 'url'
-      turnInput.placeholder = 'https://turn.example.workers.dev'
-      turnInput.value = turnUrlVal
-      turnInput.dataset.testid = 'mp-turn-url-input'
-      turnInput.addEventListener('input', () => {
-        turnUrlVal = turnInput.value
-      })
-      turnInput.addEventListener('change', () => {
-        this.callbacks.onUpdateSettings({
-          ...this.getSettings(),
-          turnBrokerUrl: turnInput.value.trim()
-        })
-      })
-      turnRow.appendChild(turnInput)
-      card.appendChild(turnRow)
-
-      const turnKeyRow = el('div', 'nw-field')
-      turnKeyRow.appendChild(el('span', '', 'TURN API Key (optional)'))
-      const turnKeyInput = document.createElement('input')
-      turnKeyInput.type = 'password'
-      turnKeyInput.placeholder = 'Bearer API key'
-      turnKeyInput.value = turnKeyVal
-      turnKeyInput.dataset.testid = 'mp-turn-key-input'
-      turnKeyInput.addEventListener('input', () => {
-        turnKeyVal = turnKeyInput.value
-      })
-      turnKeyInput.addEventListener('change', () => {
-        this.callbacks.onUpdateSettings({
-          ...this.getSettings(),
-          turnAccessKey: turnKeyInput.value.trim()
-        })
-      })
-      turnKeyRow.appendChild(turnKeyInput)
-      card.appendChild(turnKeyRow)
-
-      const actions = el('div', 'nw-actions')
       const joinBtn = el(
         'button',
         'nw-btn nw-btn-hi',
         mp.connecting ? 'CONNECTING...' : 'JOIN ROOM'
       ) as HTMLButtonElement
+      joinBtn.type = 'submit'
       joinBtn.disabled = mp.connecting
       joinBtn.dataset.testid = 'mp-join-btn'
-      joinBtn.addEventListener('click', () => {
+      form.appendChild(joinBtn)
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault()
+        if (mp.connecting) return
         const cleanName = nameVal.trim().slice(0, 16) || 'Pilot'
-        const cleanTurnUrl = turnUrlVal.trim()
-        const cleanTurnKey = turnKeyVal.trim()
         const cur = this.getSettings()
-        if (
-          cleanName !== cur.playerName ||
-          cleanTurnUrl !== cur.turnBrokerUrl ||
-          cleanTurnKey !== cur.turnAccessKey
-        ) {
-          this.callbacks.onUpdateSettings({
-            ...cur,
-            playerName: cleanName,
-            turnBrokerUrl: cleanTurnUrl,
-            turnAccessKey: cleanTurnKey
-          })
+        if (cleanName !== cur.playerName) {
+          this.callbacks.onUpdateSettings({ ...cur, playerName: cleanName })
         }
         this.callbacks.onMpJoinRoom(roomVal.trim(), modeVal)
       })
-      actions.appendChild(joinBtn)
 
-      const backBtn = el('button', 'nw-btn', 'BACK TO TITLE')
-      backBtn.addEventListener('click', () => this.callbacks.onMpLeaveRoom())
-      actions.appendChild(backBtn)
-      card.appendChild(actions)
-      this.root.appendChild(card)
+      screen.appendChild(form)
+      screen.appendChild(
+        el('div', 'nw-hint', 'Optional TURN relay settings can be configured in Settings → Network.')
+      )
+      this.root.appendChild(screen)
       return
     }
 
-    // Connected room header badges
-    const badges = el('div', 'nw-badges')
+    // Step 2: Authentic 3D Multiplayer Lobby (lobby_select_slot, src/players.c L249-373)
+    const screen = el('div', 'nw-retro-screen nw-retro-mp-lobby')
+
+    const menubar = el('div', 'nw-retro-menubar')
+    const left = el('div', 'nw-topbar-left')
+    left.appendChild(
+      this.makeUtilityButton('← Leave', () => this.callbacks.onMpLeaveRoom(), 'mp-leave-btn')
+    )
+    left.appendChild(this.makeCopyInviteButton(mp.inviteUrl))
+    const specBtn = this.makeUtilityButton(
+      snap.selfRole === 'spectator' ? 'Spectating ✓' : 'Spectate',
+      () => this.callbacks.onMpStartSpectating(),
+      'mp-spectate-btn'
+    )
+    if (snap.selfRole === 'spectator') specBtn.classList.add('active')
+    left.appendChild(specBtn)
+    left.appendChild(this.makeUtilityButton('Settings', () => this.openModal('settings')))
+
+    const right = el('div', 'nw-topbar-right')
+    right.appendChild(
+      this.makeUtilityButton('Press F1 for help', () => this.openModal('controls'))
+    )
+    menubar.appendChild(left)
+    menubar.appendChild(right)
+    screen.appendChild(menubar)
+
+    // Compact room header + status badges
+    const statusWrap = el('div', 'nw-mp-status-wrap')
+    statusWrap.appendChild(el('h2', 'nw-retro-heading nw-mp-lobby-heading', 'MULTIPLAYER LOBBY'))
+    const badges = el('div', 'nw-badges nw-badges-center')
     badges.appendChild(el('span', 'nw-badge', `ROOM: ${snap.roomName}`))
     badges.appendChild(
       el(
@@ -805,156 +958,245 @@ export class GameUi {
             : 'nw-badge-err'
       badges.appendChild(el('span', `nw-badge ${turnClass}`, snap.turnMessage ?? snap.turnStatus))
     }
-    card.appendChild(badges)
+    statusWrap.appendChild(badges)
+    if (mp.error) statusWrap.appendChild(el('div', 'nw-notice', mp.error))
+    if (snap.notice) statusWrap.appendChild(el('div', 'nw-notice', snap.notice))
+    screen.appendChild(statusWrap)
 
-    // Invite + Pilot Name row
-    const topRow = el('div', 'nw-row')
+    // 4 Live Spinning 3D Ships (PLAYER 1..4)
+    const shipGrid = el('div', 'nw-mp-ship-grid')
+    const shipModels: readonly ModelName[] = [
+      'player_ship_0',
+      'player_ship_1',
+      'player_ship_2',
+      'player_ship_3'
+    ]
+    for (let slot = 0; slot < 4; slot++) {
+      const holder = snap.slots[slot]
+      const selected = this.mpSlotSelection === slot
+      const cell = el('div', `nw-mp-ship-cell${selected ? ' selected' : ''}`)
+      cell.dataset.testid = `mp-slot-${slot}`
+      cell.setAttribute('aria-current', selected ? 'true' : 'false')
+      cell.addEventListener('pointerenter', (e) => {
+        if (e.pointerType === 'mouse') this.setMpSlotSelection(slot)
+      })
+
+      const title = el('div', 'nw-mp-player-label', `PLAYER ${slot + 1}`)
+      cell.appendChild(title)
+
+      const frame = el('div', 'nw-mp-ship-frame')
+      frame.appendChild(
+        this.registerSlot(shipModels[slot]!, 'tumble', 'nw-model-slot nw-mp-ship-slot', 1.1)
+      )
+      frame.addEventListener('click', () => {
+        this.setMpSlotSelection(slot)
+        if (snap.discoveryReady && holder === null) {
+          this.callbacks.onMpClaimSlot(slot)
+        }
+      })
+      cell.appendChild(frame)
+
+      const claimBtn = el(
+        'button',
+        `nw-mp-slot-btn${holder ? ' occupied' : ''}`,
+        !snap.discoveryReady
+          ? 'Discovering...'
+          : holder
+            ? `${holder.name} (OCCUPIED)`
+            : 'Free'
+      ) as HTMLButtonElement
+      claimBtn.type = 'button'
+      claimBtn.disabled = !snap.discoveryReady || holder !== null
+      claimBtn.dataset.testid = `mp-claim-${slot}`
+      claimBtn.addEventListener('focus', () => this.setMpSlotSelection(slot))
+      claimBtn.addEventListener('click', () => {
+        this.setMpSlotSelection(slot)
+        this.callbacks.onMpClaimSlot(slot)
+      })
+      cell.appendChild(claimBtn)
+
+      this.mpSlotCells.push(cell)
+      shipGrid.appendChild(cell)
+    }
+    screen.appendChild(shipGrid)
+
+    // Bottom CTA + collapsible Connected Peers strip
+    const footer = el('div', 'nw-mp-lobby-footer')
+    if (snap.selfRole === 'spectator') {
+      const launchSpecBtn = el(
+        'button',
+        'nw-retro-prompt nw-retro-prompt-hi',
+        'ENTER AS SPECTATOR (ENTER)'
+      ) as HTMLButtonElement
+      launchSpecBtn.type = 'button'
+      launchSpecBtn.dataset.testid = 'mp-launch-btn'
+      launchSpecBtn.addEventListener('click', () => this.callbacks.onMpEnterFlight())
+      footer.appendChild(launchSpecBtn)
+    } else {
+      const claimPrompt = el(
+        'button',
+        'nw-retro-prompt',
+        'Press ENTER to select ship'
+      ) as HTMLButtonElement
+      claimPrompt.type = 'button'
+      claimPrompt.disabled = !snap.discoveryReady || snap.slots[this.mpSlotSelection] !== null
+      claimPrompt.addEventListener('click', () => {
+        if (snap.discoveryReady && snap.slots[this.mpSlotSelection] === null) {
+          this.callbacks.onMpClaimSlot(this.mpSlotSelection)
+        }
+      })
+      this.mpClaimPromptBtn = claimPrompt
+      footer.appendChild(claimPrompt)
+    }
+
+    const peersBar = el('div', 'nw-mp-peers-bar')
+    const peersToggle = this.makeUtilityButton(
+      `Connected Peers (${snap.peers.length} / 31) ${this.mpPeersExpanded ? '▾' : '▸'}`,
+      () => {
+        this.mpPeersExpanded = !this.mpPeersExpanded
+        this.render()
+      },
+      'mp-peers-toggle'
+    )
+    peersBar.appendChild(peersToggle)
+
+    if (this.mpPeersExpanded) {
+      if (snap.peers.length === 0) {
+        peersBar.appendChild(
+          el('div', 'nw-hint', 'No other pilots in this room yet. Share the invite link!')
+        )
+      } else {
+        const table = el('table', 'nw-stats nw-mp-peers-table')
+        table.innerHTML = `
+          <thead><tr><th>Pilot</th><th>Role</th><th>Route / RTT</th></tr></thead>
+          <tbody>
+            ${snap.peers
+              .map((p) => {
+                const roleLabel = !p.compatible
+                  ? `Incompatible (${escapeHtml(p.incompatibleReason ?? 'mismatch')})`
+                  : p.role === 'player'
+                    ? `Ship ${p.slot + 1}${p.away ? ' (Away)' : ''}`
+                    : p.role === 'spectator'
+                      ? 'Spectator'
+                      : 'Lobby'
+                const rttLabel = p.rttMs !== null ? `${p.rttMs} ms` : '…'
+                const routeLabel = p.route === 'relay' ? 'Relay' : p.route === 'direct' ? 'Direct' : '—'
+                return `<tr><td>${escapeHtml(p.name)}</td><td>${roleLabel}</td><td>${routeLabel} · ${rttLabel}</td></tr>`
+              })
+              .join('')}
+          </tbody>
+        `
+        peersBar.appendChild(table)
+      }
+    }
+    footer.appendChild(peersBar)
+    screen.appendChild(footer)
+
+    this.root.appendChild(screen)
+  }
+
+  /** Step 3: Authentic Multiplayer Name & Live Score Screen (name_entry_screen, src/namentry.c). */
+  private renderMultiplayerNameEntry(mp: MultiplayerUiState): void {
+    const snap = mp.snapshot
+    if (!snap || snap.selfRole !== 'player' || snap.selfSlot < 0) {
+      this.renderMultiplayerLobby(mp)
+      return
+    }
+    const s = this.getSettings()
+    const shipModels: readonly ModelName[] = [
+      'player_ship_0',
+      'player_ship_1',
+      'player_ship_2',
+      'player_ship_3'
+    ]
+
+    const screen = el('div', 'nw-retro-screen nw-retro-mp-name')
+
+    // Large spinning 3D model of the claimed ship centered behind the score table
+    screen.appendChild(
+      this.registerSlot(
+        shipModels[snap.selfSlot] ?? 'player_ship_0',
+        'tumble',
+        'nw-model-slot nw-level-bg-slot',
+        1.25
+      )
+    )
+
+    const topbar = el('div', 'nw-topbar')
+    const left = el('div', 'nw-topbar-left')
+    left.appendChild(
+      this.makeUtilityButton(
+        '← Change Ship (ESC)',
+        () => this.callbacks.onMpReleaseToLobby(),
+        `mp-release-${snap.selfSlot}`
+      )
+    )
+    const right = el('div', 'nw-topbar-right')
+    right.appendChild(this.makeCopyInviteButton(mp.inviteUrl))
+    right.appendChild(this.makeUtilityButton('Settings', () => this.openModal('settings')))
+    right.appendChild(
+      this.makeUtilityButton('Press F1 for help', () => this.openModal('controls'))
+    )
+    topbar.appendChild(left)
+    topbar.appendChild(right)
+    screen.appendChild(topbar)
+
+    const form = el('form', 'nw-mp-name-form')
+    form.appendChild(el('h2', 'nw-retro-heading', 'Type your name'))
+
     const nameInput = document.createElement('input')
     nameInput.type = 'text'
     nameInput.maxLength = 16
     nameInput.value = s.playerName || 'Pilot'
-    nameInput.placeholder = 'Callsign'
-    nameInput.style.flex = '1'
-    nameInput.style.background = 'rgba(0,0,0,0.45)'
-    nameInput.style.border = '1px solid rgba(255,255,255,0.25)'
-    nameInput.style.color = '#eef2f8'
-    nameInput.style.borderRadius = '5px'
-    nameInput.style.padding = '7px 10px'
-    nameInput.style.fontFamily = 'var(--nw-font-mono)'
+    nameInput.placeholder = 'Pilot'
+    nameInput.className = 'nw-retro-underline-input'
+    nameInput.dataset.testid = 'mp-name-entry-input'
+    this.mpNameInputEl = nameInput
+
+    nameInput.addEventListener('input', () => {
+      const clean = nameInput.value.trim().slice(0, 16)
+      const selfNameEl = this.mpScoreNameEls[snap.selfSlot]
+      if (selfNameEl) {
+        selfNameEl.textContent = clean || `PLAYER ${snap.selfSlot + 1}`
+      }
+    })
     nameInput.addEventListener('change', () => {
       this.callbacks.onMpSetPlayerName(nameInput.value)
     })
-    topRow.appendChild(nameInput)
+    this.flushPendingInputs = () => {
+      this.callbacks.onMpSetPlayerName(nameInput.value)
+    }
+    form.appendChild(nameInput)
 
-    const copyBtn = el(
-      'button',
-      'nw-btn nw-btn-sm',
-      this.copiedFeedback ? 'INVITE COPIED!' : 'COPY INVITE LINK'
-    )
-    copyBtn.addEventListener('click', () => {
-      void navigator.clipboard?.writeText(mp.inviteUrl).catch(() => undefined)
-      this.copiedFeedback = true
-      this.render()
-      window.setTimeout(() => {
-        this.copiedFeedback = false
-        this.render()
-      }, 1500)
+    // 4-slot live score table (PLAYER 1..4 / pilot names + scores)
+    const scoreTable = el('div', 'nw-mp-score-table')
+    for (let i = 0; i < 4; i++) {
+      const holder = snap.slots[i]
+      const row = el('div', `nw-mp-score-row${i === snap.selfSlot ? ' self' : ''}`)
+      row.dataset.testid = `mp-score-row-${i}`
+      const nameEl = el('span', 'nw-mp-score-name', holder?.name || `PLAYER ${i + 1}`)
+      const valEl = el('span', 'nw-mp-score-val', String(snap.slotScores[i] ?? 0))
+      row.appendChild(nameEl)
+      row.appendChild(valEl)
+      this.mpScoreNameEls.push(nameEl)
+      this.mpScoreValEls.push(valEl)
+      scoreTable.appendChild(row)
+    }
+    form.appendChild(scoreTable)
+
+    const startPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to start') as HTMLButtonElement
+    startPrompt.type = 'submit'
+    startPrompt.dataset.testid = 'mp-launch-btn'
+    form.appendChild(startPrompt)
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault()
+      this.callbacks.onMpSetPlayerName(nameInput.value)
+      this.callbacks.onMpEnterFlight()
     })
-    topRow.appendChild(copyBtn)
-    card.appendChild(topRow)
 
-    // 4 Ship Slots
-    card.appendChild(el('div', 'nw-section-label', 'Ship Slots (4 Players Max)'))
-    const slotGrid = el('div', 'nw-slot-grid')
-    for (let slot = 0; slot < 4; slot++) {
-      const holder = snap.slots[slot]
-      const isMine = snap.selfSlot === slot && snap.selfRole === 'player'
-      const slotCard = el('div', `nw-slot-card${isMine ? ' mine' : ''}`)
-      slotCard.dataset.testid = `mp-slot-${slot}`
-
-      const title = el('div', 'nw-slot-title', `SHIP ${slot + 1}`)
-      title.style.color = SLOT_COLORS[slot] ?? '#55ff55'
-      slotCard.appendChild(title)
-
-      const holderText = holder
-        ? `${holder.name}${isMine ? ' (YOU)' : ''}`
-        : 'OPEN'
-      slotCard.appendChild(el('div', 'nw-slot-holder', holderText))
-
-      if (isMine) {
-        const relBtn = el('button', 'nw-btn nw-btn-sm', 'RELEASE')
-        relBtn.dataset.testid = `mp-release-${slot}`
-        relBtn.addEventListener('click', () => this.callbacks.onMpReleaseToLobby())
-        slotCard.appendChild(relBtn)
-      } else {
-        const claimBtn = el(
-          'button',
-          'nw-btn nw-btn-sm nw-btn-hi',
-          !snap.discoveryReady ? 'DISCOVERING...' : holder ? 'OCCUPIED' : 'CLAIM SHIP'
-        ) as HTMLButtonElement
-        claimBtn.disabled = !snap.discoveryReady || holder !== null
-        claimBtn.dataset.testid = `mp-claim-${slot}`
-        claimBtn.addEventListener('click', () => this.callbacks.onMpClaimSlot(slot))
-        slotCard.appendChild(claimBtn)
-      }
-      slotGrid.appendChild(slotCard)
-    }
-    card.appendChild(slotGrid)
-
-    // Spectate toggle
-    const specRow = el('div', 'nw-row')
-    const specBtn = el(
-      'button',
-      `nw-btn nw-btn-sm${snap.selfRole === 'spectator' ? ' nw-btn-hi' : ''}`,
-      snap.selfRole === 'spectator' ? 'SPECTATOR ROLE ACTIVE' : 'JOIN AS SPECTATOR'
-    )
-    specBtn.style.flex = '1'
-    specBtn.dataset.testid = 'mp-spectate-btn'
-    specBtn.addEventListener('click', () => this.callbacks.onMpStartSpectating())
-    specRow.appendChild(specBtn)
-    card.appendChild(specRow)
-
-    // Connected peers list
-    card.appendChild(
-      el('div', 'nw-section-label', `Connected Peers (${snap.peers.length} / 31)`)
-    )
-    if (snap.peers.length === 0) {
-      const empty = el('p', 'nw-hint', 'No other pilots in this room yet. Share the invite link!')
-      empty.style.marginTop = '4px'
-      empty.style.marginBottom = '12px'
-      card.appendChild(empty)
-    } else {
-      const table = el('table', 'nw-stats')
-      table.innerHTML = `
-        <thead><tr><th>Pilot</th><th>Role</th><th>Route / RTT</th></tr></thead>
-        <tbody>
-          ${snap.peers
-            .map((p) => {
-              const roleLabel = !p.compatible
-                ? `Incompatible (${escapeHtml(p.incompatibleReason ?? 'mismatch')})`
-                : p.role === 'player'
-                  ? `Ship ${p.slot + 1}${p.away ? ' (Away)' : ''}`
-                  : p.role === 'spectator'
-                    ? 'Spectator'
-                    : 'Lobby'
-              const rttLabel = p.rttMs !== null ? `${p.rttMs} ms` : '…'
-              const routeLabel = p.route === 'relay' ? 'Relay' : p.route === 'direct' ? 'Direct' : '—'
-              return `<tr><td>${escapeHtml(p.name)}</td><td>${roleLabel}</td><td>${routeLabel} · ${rttLabel}</td></tr>`
-            })
-            .join('')}
-        </tbody>
-      `
-      card.appendChild(table)
-    }
-
-    // Footer actions
-    const canLaunch = snap.selfRole === 'player' || snap.selfRole === 'spectator'
-    const actions = el('div', 'nw-actions')
-    const launchBtn = el(
-      'button',
-      'nw-btn nw-btn-hi',
-      snap.selfRole === 'spectator' ? 'ENTER AS SPECTATOR' : 'LAUNCH INTO ARENA'
-    ) as HTMLButtonElement
-    launchBtn.disabled = !canLaunch
-    launchBtn.dataset.testid = 'mp-launch-btn'
-    launchBtn.addEventListener('click', () => this.callbacks.onMpEnterFlight())
-    actions.appendChild(launchBtn)
-
-    const footerRow = el('div', 'nw-row')
-    footerRow.style.marginBottom = '0'
-    const settingsBtn = el('button', 'nw-btn', 'SETTINGS')
-    settingsBtn.style.flex = '1'
-    settingsBtn.addEventListener('click', () => this.openModal('settings'))
-    const leaveBtn = el('button', 'nw-btn nw-btn-primary', 'LEAVE ROOM')
-    leaveBtn.style.flex = '1'
-    leaveBtn.dataset.testid = 'mp-leave-btn'
-    leaveBtn.addEventListener('click', () => this.callbacks.onMpLeaveRoom())
-    footerRow.appendChild(settingsBtn)
-    footerRow.appendChild(leaveBtn)
-    actions.appendChild(footerRow)
-
-    card.appendChild(actions)
-    this.root.appendChild(card)
+    screen.appendChild(form)
+    this.root.appendChild(screen)
   }
 
   private renderMultiplayerFlightMenu(mp: MultiplayerUiState): void {
@@ -1105,89 +1347,164 @@ export class GameUi {
 
   private renderHighScoreEntry(): void {
     const score = this.campaign.world?.player.score ?? 0
-    const card = el('div', 'nw-card')
-    card.appendChild(el('h2', 'nw-heading', 'NEW HIGH SCORE!'))
-    card.appendChild(el('p', 'nw-subtitle', `FINAL SCORE: ${score}`))
+    const rank = getHighScoreRank(score, this.campaign.highScores)
+    const screen = el('div', 'nw-retro-screen nw-retro-solid nw-retro-initials')
 
-    const form = el('form', 'nw-actions')
-    const row = el('div', 'nw-field')
-    row.style.justifyContent = 'center'
+    const form = el('form', 'nw-initials-form')
+    form.appendChild(el('h2', 'nw-retro-heading', 'Congratulations!'))
+    form.appendChild(el('div', 'nw-retro-heading', `Your score is ranked ${rank}`))
+    form.appendChild(el('div', 'nw-briefing-label', `Score: ${score}`))
+
     const input = document.createElement('input')
     input.type = 'text'
     input.maxLength = 3
     input.placeholder = 'ACE'
-    input.className = 'nw-initials-input'
-    row.appendChild(input)
-    form.appendChild(row)
+    input.className = 'nw-retro-underline-input nw-retro-initials-input'
+    input.dataset.testid = 'hiscore-initials-input'
+    form.appendChild(input)
 
-    const saveBtn = el('button', 'nw-btn nw-btn-hi', 'SAVE INITIALS')
+    form.appendChild(el('div', 'nw-retro-heading', 'Enter your initials'))
+
+    const saveBtn = el('button', 'nw-retro-prompt', 'Press ENTER to save') as HTMLButtonElement
     saveBtn.type = 'submit'
+    saveBtn.dataset.testid = 'hiscore-save-btn'
     form.appendChild(saveBtn)
+
     form.addEventListener('submit', (e) => {
       e.preventDefault()
       this.callbacks.onSubmitHighScore(input.value)
     })
 
-    card.appendChild(form)
-    this.root.appendChild(card)
+    screen.appendChild(form)
+    this.root.appendChild(screen)
     window.setTimeout(() => input.focus(), 0)
   }
 
   private renderHighScores(): void {
-    const card = el('div', 'nw-card')
-    card.appendChild(el('h2', 'nw-heading', 'HIGH SCORE TABLE'))
+    const screen = el('div', 'nw-retro-screen nw-retro-solid nw-retro-hiscores')
 
-    const table = el('table', 'nw-stats')
-    table.innerHTML = `
-      <thead><tr><th>#</th><th>Initials</th><th>Score</th></tr></thead>
-      <tbody>
-        ${this.campaign.highScores
-          .map(
-            (entry, i) =>
-              `<tr><td>${i + 1}</td><td>${escapeHtml(entry.initials)}</td><td>${entry.score}</td></tr>`
-          )
-          .join('')}
-      </tbody>
-    `
-    card.appendChild(table)
+    const topbar = el('div', 'nw-topbar')
+    const left = el('div', 'nw-topbar-left')
+    left.appendChild(this.makeUtilityButton('← Close (ESC)', () => this.closeModal()))
+    topbar.appendChild(left)
+    topbar.appendChild(el('div', 'nw-topbar-right'))
+    screen.appendChild(topbar)
 
-    const closeBtn = el('button', 'nw-btn', 'CLOSE')
-    closeBtn.style.width = '100%'
+    screen.appendChild(el('h2', 'nw-retro-heading', 'High Score Table'))
+
+    const list = el('div', 'nw-hiscores-list')
+    for (const entry of this.campaign.highScores) {
+      const row = el('div', 'nw-hiscores-row')
+      row.appendChild(el('span', 'nw-hiscores-score', String(entry.score)))
+      row.appendChild(el('span', 'nw-hiscores-dots', '................'))
+      row.appendChild(el('span', 'nw-hiscores-initials', entry.initials))
+      list.appendChild(row)
+    }
+    screen.appendChild(list)
+
+    const closeBtn = el(
+      'button',
+      'nw-retro-prompt',
+      'Press ESC or ENTER to close'
+    ) as HTMLButtonElement
+    closeBtn.type = 'button'
+    closeBtn.dataset.testid = 'hiscores-close-btn'
     closeBtn.addEventListener('click', () => this.closeModal())
-    card.appendChild(closeBtn)
-    this.root.appendChild(card)
+    screen.appendChild(closeBtn)
+
+    this.root.appendChild(screen)
   }
 
   private renderControls(): void {
-    const card = el('div', 'nw-card')
-    card.appendChild(el('h2', 'nw-heading', 'CONTROLS & RULES'))
+    const kb = this.getSettings().keyBindings
+    const isMp = this.getMpState() !== null
+    const isTouch = isTouchDeviceDefault()
+    const screen = el('div', 'nw-retro-screen nw-retro-solid nw-retro-help')
 
-    const table = el('table', 'nw-stats')
-    table.innerHTML = `
-      <tbody>
-        <tr><td>Steer Ship</td><td>Arrows / WASD / Mouse</td></tr>
-        <tr><td>Accelerate / Decelerate</td><td>Shift (E) / Ctrl (Q)</td></tr>
-        <tr><td>Fire Laser</td><td>Space / Left Click</td></tr>
-        <tr><td>Missile (SP) / Cloak (MP)</td><td>Enter / F / Right Click</td></tr>
-        <tr><td>Radar Zoom</td><td>Numpad +/- or =/-</td></tr>
-        <tr><td>Pause / Menu</td><td>F2 / P / Esc</td></tr>
-      </tbody>
-    `
-    card.appendChild(table)
-    card.appendChild(
-      el(
-        'p',
-        'nw-hint',
-        'Single-player: protect the 6 pods and collect satellites. Multiplayer: dogfight up to 4 pilots — collect blue/cyan satellites to charge your Cloak.'
-      )
+    const topbar = el('div', 'nw-topbar')
+    const left = el('div', 'nw-topbar-left')
+    left.appendChild(this.makeUtilityButton('← Close (ESC)', () => this.closeModal()))
+    topbar.appendChild(left)
+    topbar.appendChild(el('div', 'nw-topbar-right'))
+    screen.appendChild(topbar)
+
+    const body = el('div', 'nw-help-body')
+    body.appendChild(
+      el('h2', 'nw-help-heading', isTouch ? 'Controls & Flight Guide:' : 'Keyboard Controls:')
     )
 
-    const closeBtn = el('button', 'nw-btn', 'CLOSE')
-    closeBtn.style.width = '100%'
-    closeBtn.style.marginTop = '16px'
+    const steerKeys = `${formatKeyCodes(kb.up)} / ${formatKeyCodes(kb.down)} / ${formatKeyCodes(kb.left)} / ${formatKeyCodes(kb.right)} or MOUSE`
+    const rows: readonly [string, string][] = [
+      [steerKeys, 'Steer Ship'],
+      [formatKeyCodes(kb.shift), 'Accelerate'],
+      [formatKeyCodes(kb.ctrl), 'Decelerate'],
+      [`${formatKeyCodes(kb.fire)} or MOUSE BUTTON`, 'Fire'],
+      [formatKeyCodes(kb.zoom_in), 'Radar zoom in'],
+      [formatKeyCodes(kb.zoom_out), 'Radar zoom out'],
+      [
+        formatKeyCodes(kb.missile),
+        isMp
+          ? 'Activate Cloaking Device (Multi-player)'
+          : 'Fire Missile (Single-player) / Cloak (Multi-player)'
+      ],
+      ['ESC', 'Exit / Menu'],
+      ['F2 / P', 'Pause game (Single-player only)']
+    ]
+
+    const list = el('div', 'nw-help-list')
+    for (const [keys, action] of rows) {
+      const row = el('div', 'nw-help-row')
+      row.appendChild(el('span', 'nw-help-keys', keys))
+      row.appendChild(el('span', 'nw-help-action', action))
+      list.appendChild(row)
+    }
+    body.appendChild(list)
+
+    const notes = el('div', 'nw-help-notes')
+    notes.appendChild(el('p', '', 'Use the RADAR DISPLAY (bottom right) to locate your enemies.'))
+    notes.appendChild(
+      el('p', '', 'Collect SATELLITES to restore shields and customize ship.')
+    )
+    if (isMp) {
+      notes.appendChild(
+        el(
+          'p',
+          '',
+          'Multi-player: choose one of 4 ships or Spectate. Collect blue/cyan satellites to charge your Cloak.'
+        )
+      )
+    } else {
+      notes.appendChild(
+        el(
+          'p',
+          '',
+          'Single-player: protect the 6 Pods from Pirates — losing all Pods unleashes Mutant waves.'
+        )
+      )
+    }
+    if (isTouch) {
+      notes.appendChild(
+        el(
+          'p',
+          '',
+          'Mobile: use the virtual stick (or Gyroscope in Settings → Mobile) and FIRE / THRUST / MISSILE buttons.'
+        )
+      )
+    }
+    body.appendChild(notes)
+    screen.appendChild(body)
+
+    const closeBtn = el(
+      'button',
+      'nw-retro-prompt nw-help-close',
+      'Press ESC or ENTER to close'
+    ) as HTMLButtonElement
+    closeBtn.type = 'button'
+    closeBtn.dataset.testid = 'help-close-btn'
     closeBtn.addEventListener('click', () => this.closeModal())
-    card.appendChild(closeBtn)
-    this.root.appendChild(card)
+    screen.appendChild(closeBtn)
+
+    this.root.appendChild(screen)
   }
 
   private renderSettings(): void {

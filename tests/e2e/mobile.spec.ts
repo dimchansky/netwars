@@ -77,9 +77,19 @@ test.describe('Mobile UX & Touch Controls', () => {
 
     await expect(page.getByText('MULTIPLAYER LOBBY')).toBeVisible()
     await expect(page.getByText('ROOM: mobile-arena-01')).toBeVisible({ timeout: 5_000 })
+    await expect(page.locator('.nw-model-slot')).toHaveCount(4)
+    const lobbyOverflow = await page
+      .locator('.nw-retro-screen')
+      .evaluate((el) => el.scrollWidth > el.clientWidth + 1)
+    expect(lobbyOverflow).toBe(false)
     const claim0 = page.getByTestId('mp-claim-0')
     await expect(claim0).toBeEnabled({ timeout: 5_000 })
     await claim0.click()
+    await expect(page.getByText('Type your name')).toBeVisible()
+    const nameOverflow = await page
+      .locator('.nw-retro-screen')
+      .evaluate((el) => el.scrollWidth > el.clientWidth + 1)
+    expect(nameOverflow).toBe(false)
     await page.getByTestId('mp-launch-btn').click()
     await expect(page.getByTestId('touch-controls')).toBeVisible()
     await expect(page.getByTestId('touch-missile-btn')).toHaveText('CLOAK')
@@ -258,7 +268,7 @@ test.describe('Mobile UX & Touch Controls', () => {
     expect(errors).toEqual([])
     await ctxDesk.close()
 
-    // 2. Mobile Portrait 390x844: landscape hint stays hidden on menus & Press ENTER is clickable
+    // 2. Mobile Portrait 390x844: landscape hint stays hidden on menus, zero overflow on SP + Help + High Scores + MP Lobby
     const ctxPort = await browser.newContext({
       viewport: { width: 390, height: 844 },
       isMobile: true,
@@ -267,6 +277,40 @@ test.describe('Mobile UX & Touch Controls', () => {
     const pPort = await ctxPort.newPage()
     await pPort.goto('/')
     await expect(pPort.locator('.nw-landscape-hint')).toBeHidden()
+    // Retro High Scores & F1 Help zero-overflow checks in portrait
+    await pPort.getByRole('button', { name: 'High Scores' }).click()
+    await expect(pPort.getByText('High Score Table')).toBeVisible()
+    expect(
+      await pPort.locator('.nw-retro-screen').evaluate((el) => el.scrollWidth > el.clientWidth + 1)
+    ).toBe(false)
+    await pPort.getByTestId('hiscores-close-btn').click()
+
+    await pPort.getByRole('button', { name: 'Controls' }).click()
+    await expect(pPort.getByTestId('help-close-btn')).toBeVisible()
+    expect(
+      await pPort.locator('.nw-retro-screen').evaluate((el) => el.scrollWidth > el.clientWidth + 1)
+    ).toBe(false)
+    await pPort.getByTestId('help-close-btn').click()
+
+    // 3D MP Lobby & Name Entry zero-overflow checks in portrait 390x844
+    const portEncoded = btoa(JSON.stringify({ r: 'portrait-mp-01', m: 'tab' }))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '')
+    await pPort.goto(`/?port=1#c=${portEncoded}`)
+    await expect(pPort.locator('.nw-model-slot')).toHaveCount(4)
+    expect(
+      await pPort.locator('.nw-retro-screen').evaluate((el) => el.scrollWidth > el.clientWidth + 1)
+    ).toBe(false)
+    const pClaim0 = pPort.getByTestId('mp-claim-0')
+    await expect(pClaim0).toBeEnabled({ timeout: 5_000 })
+    await pClaim0.click()
+    await expect(pPort.getByText('Type your name')).toBeVisible()
+    expect(
+      await pPort.locator('.nw-retro-screen').evaluate((el) => el.scrollWidth > el.clientWidth + 1)
+    ).toBe(false)
+
+    await pPort.goto('/?port=2')
     await pPort.getByTestId('btn-singleplayer').click()
     await expect(pPort.getByText('PROTECT PODS')).toBeVisible()
     const portOverflow = await pPort

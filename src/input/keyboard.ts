@@ -44,8 +44,12 @@ export interface KeyEventLike {
 const MENU_NAV_CODES = new Set([
   'ArrowUp',
   'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
   'KeyW',
   'KeyS',
+  'KeyA',
+  'KeyD',
   'Digit1',
   'Digit2',
   'Digit3',
@@ -61,8 +65,7 @@ const MENU_NAV_CODES = new Set([
   'Numpad5',
   'Numpad6',
   'Numpad7',
-  'Numpad8',
-  'F1'
+  'Numpad8'
 ])
 
 function isEditableTarget(target: EventTarget | null | undefined): boolean {
@@ -159,6 +162,13 @@ export class KeyboardInput {
       }
     }
 
+    if (e.code === 'F1' && !e.repeat && !this.flightActive && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (this.onMenuKey?.('F1')) {
+        e.preventDefault()
+        return
+      }
+    }
+
     if (
       !this.flightActive &&
       !isEditableTarget(e.target) &&
@@ -167,11 +177,9 @@ export class KeyboardInput {
       !e.altKey &&
       MENU_NAV_CODES.has(e.code)
     ) {
-      if (e.code !== 'F1' || !e.repeat) {
-        if (this.onMenuKey?.(e.code)) {
-          e.preventDefault()
-          return
-        }
+      if (this.onMenuKey?.(e.code)) {
+        e.preventDefault()
+        return
       }
     }
 

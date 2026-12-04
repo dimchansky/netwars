@@ -135,6 +135,15 @@ export function qualifiesForHighScore(score: number, table: readonly HighScoreEn
   return score > lowest
 }
 
+/**
+ * 1-based rank (1..10) where `score` will land after `insertHighScore()`'s stable descending sort.
+ * Ties land after existing equal entries, matching `Array.prototype.sort((a, b) => b.score - a.score)`.
+ */
+export function getHighScoreRank(score: number, table: readonly HighScoreEntry[]): number {
+  const higherOrEqual = table.filter((e) => e.score >= score).length
+  return Math.max(1, Math.min(10, higherOrEqual + 1))
+}
+
 export function insertHighScore(
   table: readonly HighScoreEntry[],
   initials: string,

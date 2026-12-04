@@ -13,23 +13,41 @@ test.describe('P2P Multiplayer via BroadcastChannel (tabSignaling)', () => {
     await pageA.goto(roomUrl)
     await pageB.goto(roomUrl)
 
-    // Both tabs should connect and see 1 peer in Connected Peers list
-    await expect(pageA.getByText('Connected Peers (1 / 31)')).toBeVisible({ timeout: 10_000 })
-    await expect(pageB.getByText('Connected Peers (1 / 31)')).toBeVisible({ timeout: 10_000 })
+    // Both tabs should connect and see 1 peer in Connected Peers toggle + 4 3D ship slots
+    await expect(pageA.getByText(/Connected Peers \(1 \/ 31\)/)).toBeVisible({ timeout: 10_000 })
+    await expect(pageB.getByText(/Connected Peers \(1 \/ 31\)/)).toBeVisible({ timeout: 10_000 })
+    await expect(pageA.locator('.nw-model-slot')).toHaveCount(4)
+
+    // F1 opens retro green Help screen and Enter closes it
+    await pageA.keyboard.press('F1')
+    await expect(pageA.getByText('Keyboard Controls:')).toBeVisible()
+    await pageA.keyboard.press('Enter')
+    await expect(pageA.getByText('Keyboard Controls:')).toBeHidden()
 
     // Wait for discovery window to enable Claim Ship buttons
     const claim0A = pageA.getByTestId('mp-claim-0')
     await expect(claim0A).toBeEnabled({ timeout: 5_000 })
     await claim0A.click()
 
-    // Page B should observe Slot 1 occupied and claim Slot 2
+    // Page A enters authentic Name & Score screen; test ESC releases slot back to 3D Lobby
+    await expect(pageA.getByText('Type your name')).toBeVisible()
+    await pageA.keyboard.press('Escape')
+    await expect(pageA.getByTestId('mp-claim-0')).toBeEnabled({ timeout: 5_000 })
+
+    // Re-claim Slot 1 and focus name input to verify live score table updates in-place while typing
+    await pageA.getByTestId('mp-claim-0').click()
+    await expect(pageA.getByText('Type your name')).toBeVisible()
+    await pageA.getByTestId('mp-name-entry-input').focus()
+
+    // Page B should observe Slot 1 occupied in 3D Lobby and claim Slot 2
     await expect(pageB.getByTestId('mp-slot-0')).toContainText('OCCUPIED', { timeout: 5_000 })
     const claim1B = pageB.getByTestId('mp-claim-1')
     await expect(claim1B).toBeEnabled({ timeout: 5_000 })
     await claim1B.click()
 
-    // Page A should observe Slot 2 occupied
-    await expect(pageA.getByTestId('mp-slot-1')).toContainText('OCCUPIED', { timeout: 5_000 })
+    // Page A's live score table updates in-place while focused in name input (Slot 2 shows Pilot)
+    await expect(pageA.getByTestId('mp-score-row-1')).toContainText('Pilot', { timeout: 5_000 })
+    await expect(pageB.getByText('Type your name')).toBeVisible()
 
     // Both launch into arena
     await pageA.getByTestId('mp-launch-btn').click()
@@ -55,7 +73,7 @@ test.describe('P2P Multiplayer via BroadcastChannel (tabSignaling)', () => {
     await pageA.keyboard.press('Escape')
     await expect(pageA.getByText('MULTIPLAYER MENU')).toBeVisible()
     await pageA.getByRole('button', { name: 'RETURN TO LOBBY' }).click()
-    await expect(pageA.getByText('Connected Peers (0 / 31)')).toBeVisible({ timeout: 5_000 })
+    await expect(pageA.getByText(/Connected Peers \(0 \/ 31\)/)).toBeVisible({ timeout: 5_000 })
 
     await context.close()
   })
@@ -70,7 +88,7 @@ test.describe('P2P Multiplayer via BroadcastChannel (tabSignaling)', () => {
     await pilot.goto(roomUrl)
     await spectator.goto(roomUrl)
 
-    await expect(pilot.getByText('Connected Peers (1 / 31)')).toBeVisible({ timeout: 10_000 })
+    await expect(pilot.getByText(/Connected Peers \(1 \/ 31\)/)).toBeVisible({ timeout: 10_000 })
     await expect(pilot.getByTestId('mp-claim-0')).toBeEnabled({ timeout: 5_000 })
     await pilot.getByTestId('mp-claim-0').click()
     await pilot.getByTestId('mp-launch-btn').click()
