@@ -834,6 +834,27 @@ export class GameUi {
       let roomVal = mp.draftRoom
       let modeVal: SignalingMode = mp.draftMode
       let nameVal = s.playerName || 'Pilot'
+      let turnUrlVal = s.turnBrokerUrl
+      let turnKeyVal = s.turnAccessKey
+
+      const persistConnectSettings = (): void => {
+        const cleanName = nameVal.trim().slice(0, 16) || 'Pilot'
+        const cleanTurnUrl = turnUrlVal.trim()
+        const cleanTurnKey = turnKeyVal.trim()
+        const cur = this.getSettings()
+        if (
+          cleanName !== cur.playerName ||
+          cleanTurnUrl !== cur.turnBrokerUrl ||
+          cleanTurnKey !== cur.turnAccessKey
+        ) {
+          this.callbacks.onUpdateSettings({
+            ...cur,
+            playerName: cleanName,
+            turnBrokerUrl: cleanTurnUrl,
+            turnAccessKey: cleanTurnKey
+          })
+        }
+      }
 
       const nameRow = el('div', 'nw-field')
       nameRow.appendChild(el('span', '', 'Pilot Callsign'))
@@ -875,6 +896,36 @@ export class GameUi {
         )
       )
 
+      const turnRow = el('div', 'nw-field')
+      turnRow.appendChild(el('span', '', 'TURN Broker URL'))
+      const turnInput = document.createElement('input')
+      turnInput.type = 'url'
+      turnInput.placeholder = 'https://turn.example.workers.dev'
+      turnInput.value = turnUrlVal
+      turnInput.dataset.testid = 'mp-turn-url-input'
+      turnInput.addEventListener('input', () => {
+        turnUrlVal = turnInput.value
+      })
+      turnInput.addEventListener('change', () => persistConnectSettings())
+      turnRow.appendChild(turnInput)
+      form.appendChild(turnRow)
+
+      const turnKeyRow = el('div', 'nw-field')
+      turnKeyRow.appendChild(el('span', '', 'TURN API Key'))
+      const turnKeyInput = document.createElement('input')
+      turnKeyInput.type = 'password'
+      turnKeyInput.placeholder = 'Bearer API key (optional)'
+      turnKeyInput.value = turnKeyVal
+      turnKeyInput.dataset.testid = 'mp-turn-key-input'
+      turnKeyInput.addEventListener('input', () => {
+        turnKeyVal = turnKeyInput.value
+      })
+      turnKeyInput.addEventListener('change', () => persistConnectSettings())
+      turnKeyRow.appendChild(turnKeyInput)
+      form.appendChild(turnKeyRow)
+
+      this.flushPendingInputs = () => persistConnectSettings()
+
       const joinBtn = el(
         'button',
         'nw-btn nw-btn-hi',
@@ -888,18 +939,12 @@ export class GameUi {
       form.addEventListener('submit', (e) => {
         e.preventDefault()
         if (mp.connecting) return
-        const cleanName = nameVal.trim().slice(0, 16) || 'Pilot'
-        const cur = this.getSettings()
-        if (cleanName !== cur.playerName) {
-          this.callbacks.onUpdateSettings({ ...cur, playerName: cleanName })
-        }
+        persistConnectSettings()
         this.callbacks.onMpJoinRoom(roomVal.trim(), modeVal)
       })
 
       screen.appendChild(form)
-      screen.appendChild(
-        el('div', 'nw-hint', 'Optional TURN relay settings can be configured in Settings → Network.')
-      )
+      screen.appendChild(el('div', 'nw-topbar-right'))
       this.root.appendChild(screen)
       return
     }
