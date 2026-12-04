@@ -144,6 +144,7 @@ export class GameUi {
   private mpScoreNameEls: HTMLElement[] = []
   private mpScoreValEls: HTMLElement[] = []
   private mpNameInputEl: HTMLInputElement | null = null
+  private mpNameNoticeEl: HTMLDivElement | null = null
   private mpClaimPromptBtn: HTMLButtonElement | null = null
   private modal: ModalView = 'none'
   private settingsTab: SettingsTab = 'general'
@@ -318,6 +319,10 @@ export class GameUi {
       const liveInputName = isSelf && this.mpNameInputEl ? this.mpNameInputEl.value.trim() : ''
       nameEl.textContent = liveInputName || holder?.name || `PLAYER ${i + 1}`
       valEl.textContent = String(snap.slotScores[i] ?? 0)
+    }
+    if (this.mpNameNoticeEl) {
+      this.mpNameNoticeEl.textContent = snap.notice ?? ''
+      this.mpNameNoticeEl.style.display = snap.notice ? 'block' : 'none'
     }
   }
 
@@ -522,6 +527,7 @@ export class GameUi {
     this.mpScoreNameEls = []
     this.mpScoreValEls = []
     this.mpNameInputEl = null
+    this.mpNameNoticeEl = null
     this.mpClaimPromptBtn = null
 
     if (this.modal === 'settings') {
@@ -1308,6 +1314,12 @@ export class GameUi {
       scoreTable.appendChild(row)
     }
     form.appendChild(scoreTable)
+
+    const noticeEl = el('div', 'nw-notice', snap.notice ?? '')
+    noticeEl.dataset.testid = 'mp-name-notice'
+    noticeEl.style.display = snap.notice ? 'block' : 'none'
+    this.mpNameNoticeEl = noticeEl
+    form.appendChild(noticeEl)
 
     const startPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to start') as HTMLButtonElement
     startPrompt.type = 'submit'

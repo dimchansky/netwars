@@ -5,6 +5,7 @@ import {
   parseInviteHash
 } from '../../src/net/invite'
 import { fetchTurnConfig } from '../../src/net/turn'
+import { formatRoomError } from '../../src/net/room'
 
 describe('net/invite URL fragment codec', () => {
   it('validates room names against meshpost pattern', () => {
@@ -105,5 +106,25 @@ describe('net/turn credential broker client', () => {
     await expect(fetchTurnConfig('https://turn.example.workers.dev')).rejects.toThrow(
       /no valid ICE servers/i
     )
+  })
+})
+
+describe('net/room formatRoomError', () => {
+  it('formats all 5 Meshpost 0.2.0 RoomErrorCode variants into actionable notices', () => {
+    expect(
+      formatRoomError({ code: 'decrypt-failed', message: 'bad tag', peerId: 'peer-1' })
+    ).toMatch(/password/i)
+    expect(formatRoomError({ code: 'room-full', message: 'max peers' })).toMatch(/full/i)
+    expect(
+      formatRoomError({ code: 'ice-failed', message: 'ice failed', peerId: 'peer-2' })
+    ).toMatch(/TURN/i)
+    expect(
+      formatRoomError({ code: 'signaling-error', message: 'all brokers failed' })
+    ).toBe('Signaling error: all brokers failed')
+    expect(formatRoomError({ code: 'signaling-error', message: '' })).toMatch(/unavailable/i)
+    expect(formatRoomError({ code: 'media-error', message: 'track ended' })).toBe(
+      'Media error: track ended'
+    )
+    expect(formatRoomError({ code: 'media-error', message: '' })).toMatch(/media/i)
   })
 })

@@ -18,6 +18,8 @@ import {
   type Channel,
   type PeerRoute,
   type Room,
+  type RoomError,
+  type RoomErrorCode,
   type SignalingState
 } from '@dimchansky/meshpost'
 import {
@@ -103,6 +105,24 @@ const LIVENESS_TIMEOUT_MS = 4000
 const BUFFER_HIGH_BYTES = 8192
 const BUFFER_LOW_BYTES = 2048
 
+/** Map a Meshpost 0.2.0 RoomError to an actionable user-facing notice string. */
+export function formatRoomError(err: RoomError): string {
+  switch (err.code) {
+    case 'decrypt-failed':
+      return 'Unable to decrypt room messages — check the room password.'
+    case 'room-full':
+      return 'Room is full (maximum peers reached).'
+    case 'ice-failed':
+      return 'Direct P2P connection failed — NAT/firewall may require a TURN server.'
+    case 'signaling-error':
+      return err.message
+        ? `Signaling error: ${err.message}`
+        : 'Signaling server unavailable — retrying…'
+    case 'media-error':
+      return err.message ? `Media error: ${err.message}` : 'Media stream error.'
+  }
+}
+
 export class NetWarsRoom {
   readonly invite: InviteParams
   private room: Room | null = null
@@ -111,7 +131,7 @@ export class NetWarsRoom {
   private slots: SlotRegistry | null = null
   private readonly peers = new Map<string, PeerInfo>()
   private readonly busyUnreliable = new Set<string>()
-  private readonly unsubs: Array<() => void> = []
+  private sessionAbort: AbortController | null = null
 
   private selfName: string
   private selfRole: PeerRole = 'lobby'
@@ -125,6 +145,7 @@ export class NetWarsRoom {
   private turnMessage: string | null = null
   private encrypted = false
   private notice: string | null = null
+  private noticeCode: RoomErrorCode | null = null
 
   private eventSeq = 0
   private pingSeq = 0
@@ -163,11 +184,15 @@ export class NetWarsRoom {
   }
 
   async connect(turnBrokerUrl?: string, turnAccessKey?: string): Promise<void> {
+    if (this.left) return
     if (this.invite.mode === 'mqtt' && this.invite.password && !canEncryptOverMqtt()) {
       throw new Error(
         'Encrypted invite links require HTTPS (or http://localhost). Open this page over HTTPS or use Local Tabs mode.'
       )
     }
+
+    const sessionAbort = new AbortController()
+    this.sessionAbort = sessionAbort
 
     let turnConfig: RTCIceServer[] | undefined
     if (turnBrokerUrl && turnBrokerUrl.trim().length > 0 && this.invite.mode === 'mqtt') {
@@ -175,6 +200,12 @@ export class NetWarsRoom {
       this.turnMessage = 'Fetching TURN credentials...'
       this.onUpdate?.()
       const controller = new AbortController()
+      const onSessionAbort = (): void => controller.abort()
+      if (sessionAbort.signal.aborted) {
+        controller.abort()
+      } else {
+        sessionAbort.signal.addEventListener('abort', onSessionAbort, { once: true })
+      }
       const timeout = window.setTimeout(() => controller.abort(), 5000)
       try {
         turnConfig = await fetchTurnConfig(turnBrokerUrl, turnAccessKey, controller.signal)
@@ -185,8 +216,9 @@ export class NetWarsRoom {
         this.turnMessage = `STUN only (${err instanceof Error ? err.message : 'TURN unavailable'})`
       } finally {
         window.clearTimeout(timeout)
+        sessionAbort.signal.removeEventListener('abort', onSessionAbort)
       }
-      if (this.left) return
+      if (this.left || sessionAbort.signal.aborted) return
     } else {
       this.turnStatus = 'off'
       this.turnMessage = null
@@ -213,18 +245,24 @@ export class NetWarsRoom {
     this.stateCh = createChannel(room, 'nw-state', { delivery: 'unreliable' })
     this.ctrlCh = createChannel(room, 'nw-ctrl', { delivery: 'reliable' })
 
-    this.unsubs.push(
-      room.onSignalingChange(() => this.onUpdate?.()),
-      room.onPeerJoin((peerId) => this.handlePeerJoin(peerId)),
-      room.onPeerLeave((peerId) => this.handlePeerLeave(peerId)),
-      room.onDrain((peerId, delivery) => {
-        if (delivery === 'unreliable') {
-          this.busyUnreliable.delete(peerId)
-        }
-      }),
-      this.stateCh.onPacket((from, bytes) => this.handleUnreliable(from, bytes)),
-      this.ctrlCh.onPacket((from, bytes) => this.handleReliable(from, bytes))
-    )
+    const listen = { signal: sessionAbort.signal }
+    room.onSignalingChange((state) => {
+      if (state === 'online' && this.noticeCode === 'signaling-error') {
+        this.notice = null
+        this.noticeCode = null
+      }
+      this.onUpdate?.()
+    }, listen)
+    room.onPeerJoin((peerId) => this.handlePeerJoin(peerId), listen)
+    room.onPeerLeave((peerId) => this.handlePeerLeave(peerId), listen)
+    room.onDrain((peerId, delivery) => {
+      if (delivery === 'unreliable') {
+        this.busyUnreliable.delete(peerId)
+      }
+    }, listen)
+    room.onError((err) => this.handleRoomError(err), listen)
+    this.stateCh.onPacket((from, bytes) => this.handleUnreliable(from, bytes), listen)
+    this.ctrlCh.onPacket((from, bytes) => this.handleReliable(from, bytes), listen)
 
     this.discoveryReady = false
     this.discoveryTimer = window.setTimeout(() => {
@@ -256,6 +294,7 @@ export class NetWarsRoom {
     this.selfSlot = slot
     this.selfScore = 0
     this.notice = null
+    this.noticeCode = null
     this.ctrlCh?.send(encodeSlotClaim({ slot, claimSeq: seq, name: this.selfName }))
     this.broadcastHello()
     this.onUpdate?.()
@@ -271,6 +310,7 @@ export class NetWarsRoom {
     this.selfRole = 'spectator'
     this.selfScore = 0
     this.notice = null
+    this.noticeCode = null
     this.broadcastHello()
     this.onUpdate?.()
   }
@@ -446,8 +486,8 @@ export class NetWarsRoom {
       window.clearTimeout(this.discoveryTimer)
       this.discoveryTimer = null
     }
-    for (const unsub of this.unsubs) unsub()
-    this.unsubs.length = 0
+    this.sessionAbort?.abort()
+    this.sessionAbort = null
     this.room?.leave()
     this.room = null
     this.stateCh = null
@@ -455,6 +495,8 @@ export class NetWarsRoom {
     this.peers.clear()
     this.busyUnreliable.clear()
     this.selfScore = 0
+    this.notice = null
+    this.noticeCode = null
     this.activeWorld = null
   }
 
@@ -690,12 +732,19 @@ export class NetWarsRoom {
     }
   }
 
+  private handleRoomError(err: RoomError): void {
+    this.noticeCode = err.code
+    this.notice = formatRoomError(err)
+    this.onUpdate?.()
+  }
+
   private handleSelfEvicted(slot: number, winnerName: string): void {
     this.selfRole = 'lobby'
     this.selfSlot = -1
     this.selfScore = 0
     this.activeWorld = null
     this.ctrlCh?.send(encodeSlotRelease(slot))
+    this.noticeCode = null
     this.notice = `Slot ${slot + 1} was claimed first by ${winnerName}. Returned to lobby.`
     this.broadcastHello()
     this.onSlotEvicted?.(this.notice)
