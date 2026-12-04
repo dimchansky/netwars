@@ -1356,8 +1356,8 @@ body,
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  margin-top: 6px;
+  gap: 8px;
+  margin-top: 8px;
   flex-shrink: 0;
 }
 
@@ -1367,7 +1367,7 @@ body,
 
 .nw-badges-center {
   justify-content: center;
-  margin-bottom: 0;
+  margin: 0;
 }
 
 .nw-mp-ship-grid {
