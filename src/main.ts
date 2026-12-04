@@ -26,8 +26,7 @@ import {
   generateRoomPassword,
   isValidRoomName,
   parseInviteHash,
-  type InviteParams,
-  type SignalingMode
+  type InviteParams
 } from './net/invite'
 import { NetWarsRoom } from './net/room'
 import { GameRenderer } from './render/renderer'
@@ -127,7 +126,6 @@ function openMultiplayerSetup(prefill?: InviteParams, initialError?: string): vo
   campaign.abandonToTitle()
   const hasSavedRoom = settings.lastRoomName.length > 0
   const draftRoom = prefill?.room || (hasSavedRoom ? settings.lastRoomName : generateRoomName())
-  const draftMode = prefill?.mode ?? settings.lastSignalingMode
   const draftPassword = prefill
     ? (prefill.password ?? '')
     : hasSavedRoom
@@ -142,8 +140,7 @@ function openMultiplayerSetup(prefill?: InviteParams, initialError?: string): vo
     error: initialError ?? null,
     inviteUrl: '',
     draftRoom,
-    draftPassword,
-    draftMode
+    draftPassword
   }
   syncCaptureState()
   ui.render()
@@ -190,8 +187,7 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     error: noticeOverride ?? null,
     inviteUrl: buildInviteUrl(window.location.href, normalizedInvite),
     draftRoom: normalizedInvite.room,
-    draftPassword: normalizedInvite.password ?? '',
-    draftMode: normalizedInvite.mode
+    draftPassword: normalizedInvite.password ?? ''
   }
   syncCaptureState()
   ui.render()
@@ -234,17 +230,15 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     mpUi.connecting = false
     mpUi.snapshot = room.getUiSnapshot()
     mpUi.inviteUrl = buildInviteUrl(window.location.href, room.invite)
-    // Remember last connected room/password/signaling for subsequent visits
+    // Remember last connected room/password for subsequent visits
     if (
       settings.lastRoomName !== normalizedInvite.room ||
-      settings.lastRoomPassword !== (normalizedInvite.password ?? '') ||
-      settings.lastSignalingMode !== normalizedInvite.mode
+      settings.lastRoomPassword !== (normalizedInvite.password ?? '')
     ) {
       settings = {
         ...settings,
         lastRoomName: normalizedInvite.room,
-        lastRoomPassword: normalizedInvite.password ?? '',
-        lastSignalingMode: normalizedInvite.mode
+        lastRoomPassword: normalizedInvite.password ?? ''
       }
       saveSettings(settings)
     }
@@ -419,11 +413,11 @@ const ui = new GameUi(
     onUpdateSettings(next) {
       applySettings(next)
     },
-    onMpJoinRoom(roomName: string, mode: SignalingMode, password: string) {
+    onMpJoinRoom(roomName: string, password: string) {
       audio.unlock()
       void joinMultiplayerRoom({
         room: roomName,
-        mode,
+        mode: 'mqtt',
         ...(password ? { password } : {})
       })
     },

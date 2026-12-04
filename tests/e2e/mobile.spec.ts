@@ -339,7 +339,7 @@ test.describe('Mobile UX & Touch Controls', () => {
     await ctxLand.close()
   })
 
-  test('persists MP room name, password, and signaling mode with Show/Hide and New Random Room', async ({
+  test('persists MP room name and password with Show/Hide, New Random Room, and unified signaling', async ({
     browser
   }) => {
     const context = await browser.newContext({
@@ -348,13 +348,16 @@ test.describe('Mobile UX & Touch Controls', () => {
       hasTouch: true
     })
     const page = await context.newPage()
+    // Keep CI 100% offline: prevent unified MQTT signaling from opening external WebSockets
+    await page.routeWebSocket(/wss:\/\/.*/, (ws) => ws.close())
     await page.goto('/')
 
-    // 1. First visit auto-generates room name + password (masked by default)
+    // 1. First visit auto-generates room name + password (masked by default) and hides Signaling dropdown
     await page.getByTestId('btn-multiplayer').click()
     const roomInput = page.getByTestId('mp-room-input')
     const passInput = page.getByTestId('mp-password-input')
     const toggleBtn = page.getByTestId('mp-password-toggle')
+    await expect(page.locator('.nw-mp-connect-form select')).toHaveCount(0)
 
     const initialRoom = await roomInput.inputValue()
     const initialPass = await passInput.inputValue()
@@ -373,10 +376,9 @@ test.describe('Mobile UX & Touch Controls', () => {
     await toggleBtn.click()
     await expect(passInput).toHaveAttribute('type', 'password')
 
-    // 3. Enter custom room + password + Local Tabs, join, leave, re-open -> remembered
+    // 3. Enter custom room + password, join, leave, re-open -> remembered
     await roomInput.fill('custom-lobby-42')
     await passInput.fill('secret-123')
-    await page.locator('.nw-mp-connect-form select').selectOption('tab')
     await page.getByTestId('mp-join-btn').click()
     await expect(page.getByText('ROOM: custom-lobby-42')).toBeVisible({ timeout: 5_000 })
 
@@ -384,7 +386,6 @@ test.describe('Mobile UX & Touch Controls', () => {
     await page.getByTestId('btn-multiplayer').click()
     await expect(page.getByTestId('mp-room-input')).toHaveValue('custom-lobby-42')
     await expect(page.getByTestId('mp-password-input')).toHaveValue('secret-123')
-    await expect(page.locator('.nw-mp-connect-form select')).toHaveValue('tab')
 
     // 4. Clearing password explicitly and joining keeps it empty on next visit
     await page.getByTestId('mp-password-input').fill('')

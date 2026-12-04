@@ -29,8 +29,7 @@ import { PAUSE_CODES, remapKeyBinding } from '../input/keyboard'
 import {
   canEncryptOverMqtt,
   generateRoomName,
-  generateRoomPassword,
-  type SignalingMode
+  generateRoomPassword
 } from '../net/invite'
 import type { RoomUiSnapshot } from '../net/room'
 import type { MenuModelSlot } from '../render/renderer'
@@ -84,7 +83,6 @@ export interface MultiplayerUiState {
   inviteUrl: string
   draftRoom: string
   draftPassword: string
-  draftMode: SignalingMode
 }
 
 export interface UiCallbacks {
@@ -102,7 +100,7 @@ export interface UiCallbacks {
   onSubmitHighScore(initials: string): void
   onUpdateSettings(next: UserSettings): void
   // Multiplayer lobby & flight callbacks
-  onMpJoinRoom(room: string, mode: SignalingMode, password: string): void
+  onMpJoinRoom(room: string, password: string): void
   onMpLeaveRoom(): void
   onMpSetPlayerName(name: string): void
   onMpClaimSlot(slot: number): void
@@ -945,20 +943,6 @@ export class GameUi {
       passRow.appendChild(passWrap)
       form.appendChild(passRow)
 
-      form.appendChild(
-        selectField(
-          'Signaling',
-          mp.draftMode,
-          [
-            ['mqtt', 'Internet (Public MQTT)'],
-            ['tab', 'Local Tabs (Same Browser)']
-          ],
-          (v) => {
-            mp.draftMode = v as SignalingMode
-          }
-        )
-      )
-
       const turnRow = el('div', 'nw-field')
       turnRow.appendChild(el('span', '', 'TURN Broker URL'))
       const turnInput = document.createElement('input')
@@ -1026,7 +1010,7 @@ export class GameUi {
         e.preventDefault()
         if (mp.connecting) return
         persistConnectSettings()
-        this.callbacks.onMpJoinRoom(mp.draftRoom.trim(), mp.draftMode, mp.draftPassword.trim())
+        this.callbacks.onMpJoinRoom(mp.draftRoom.trim(), mp.draftPassword.trim())
       })
 
       screen.appendChild(form)

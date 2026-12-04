@@ -81,7 +81,7 @@ describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
     expect(received).toEqual(['ArrowDown', 'ArrowLeft', 'ArrowRight', 'F1'])
   })
 
-  it('validates persisted multiplayer room name, password, and signaling mode in loadSettings()', () => {
+  it('validates persisted multiplayer room name and password and ignores legacy signaling mode in loadSettings()', () => {
     const store = new Map<string, string>()
     const origStorage = globalThis.localStorage
     Object.defineProperty(globalThis, 'localStorage', {
@@ -94,7 +94,6 @@ describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
     try {
       expect(defaultSettings().lastRoomName).toBe('')
       expect(defaultSettings().lastRoomPassword).toBe('')
-      expect(defaultSettings().lastSignalingMode).toBe('mqtt')
 
       store.set(
         'netwars.settings.v1',
@@ -107,18 +106,16 @@ describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
       const valid = loadSettings()
       expect(valid.lastRoomName).toBe('my-room_01')
       expect(valid.lastRoomPassword).toBe('x'.repeat(64))
-      expect(valid.lastSignalingMode).toBe('tab')
+      expect('lastSignalingMode' in valid).toBe(false)
 
       store.set(
         'netwars.settings.v1',
         JSON.stringify({
-          lastRoomName: 'bad room name!!',
-          lastSignalingMode: 'invalid'
+          lastRoomName: 'bad room name!!'
         })
       )
       const fallback = loadSettings()
       expect(fallback.lastRoomName).toBe('')
-      expect(fallback.lastSignalingMode).toBe('mqtt')
 
       // Preserves intentionally empty [] bindings, strips non-strings, and deduplicates legacy cross-action conflicts
       store.set(

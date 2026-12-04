@@ -5,7 +5,7 @@
 import { DEFAULT_KEY_BINDINGS, type KeyBindings } from '../input/keyboard'
 import type { KeyName } from '../core/types'
 import type { ControlMode } from '../input/mouse'
-import { isValidRoomName, type SignalingMode } from '../net/invite'
+import { isValidRoomName } from '../net/invite'
 import type { GraphicsMode } from '../render/meshes'
 import type { FramingMode } from '../render/renderer'
 import { hasDesktopPointerLock } from './mobile'
@@ -32,7 +32,6 @@ export interface UserSettings {
   // Phase 8: Persisted multiplayer lobby room preferences
   lastRoomName: string
   lastRoomPassword: string
-  lastSignalingMode: SignalingMode
   // Phase 4: Mobile touch & gyroscope controls
   touchControlsMode: TouchControlsMode
   touchHandedness: TouchHandedness
@@ -60,7 +59,6 @@ export function defaultSettings(): UserSettings {
     turnAccessKey: '',
     lastRoomName: '',
     lastRoomPassword: '',
-    lastSignalingMode: 'mqtt',
     touchControlsMode: 'auto',
     touchHandedness: 'left_stick',
     touchSensitivity: 1.0,
@@ -144,7 +142,6 @@ export function loadSettings(): UserSettings {
         typeof parsed.lastRoomPassword === 'string'
           ? parsed.lastRoomPassword.trim().slice(0, 64)
           : '',
-      lastSignalingMode: parsed.lastSignalingMode === 'tab' ? 'tab' : 'mqtt',
       touchControlsMode:
         parsed.touchControlsMode === 'on' || parsed.touchControlsMode === 'off'
           ? parsed.touchControlsMode

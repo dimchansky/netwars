@@ -11,6 +11,7 @@
  */
 
 import {
+  combineSignaling,
   createChannel,
   joinRoom,
   mqttSignaling,
@@ -20,6 +21,7 @@ import {
   type Room,
   type RoomError,
   type RoomErrorCode,
+  type Signaling,
   type SignalingState
 } from '@dimchansky/meshpost'
 import {
@@ -105,6 +107,47 @@ const LIVENESS_TIMEOUT_MS = 4000
 const BUFFER_HIGH_BYTES = 8192
 const BUFFER_LOW_BYTES = 2048
 
+/** Wrap a Signaling adapter to observe its status transitions after forwarding to Meshpost. */
+export function observeSignaling(
+  inner: Signaling,
+  onStatus: (state: SignalingState) => void
+): Signaling {
+  return (discovery) =>
+    inner({
+      ...discovery,
+      status(state, reason) {
+        discovery.status(state, reason)
+        onStatus(state)
+      }
+    })
+}
+
+export interface RoomSignalingDeps {
+  tab?: () => Signaling
+  mqtt?: () => Signaling
+}
+
+/**
+ * Build the signaling adapter for a NetWars room:
+ * - `'tab'` (internal URL-only override for offline E2E/CI): `tabSignaling()` alone.
+ * - `'mqtt'` (default unified mode): `combineSignaling(tabSignaling(), observedMqtt)` when
+ *   `BroadcastChannel` is available, else `observedMqtt` alone.
+ */
+export function createRoomSignaling(
+  mode: SignalingMode,
+  onMqttStatus: (state: SignalingState) => void,
+  hasBroadcastChannel = typeof BroadcastChannel === 'function',
+  deps?: RoomSignalingDeps
+): Signaling {
+  const tabFactory = deps?.tab ?? tabSignaling
+  if (mode === 'tab') {
+    return tabFactory()
+  }
+  const mqttFactory = deps?.mqtt ?? mqttSignaling
+  const observedMqtt = observeSignaling(mqttFactory(), onMqttStatus)
+  return hasBroadcastChannel ? combineSignaling(tabFactory(), observedMqtt) : observedMqtt
+}
+
 /** Map a Meshpost 0.2.0 RoomError to an actionable user-facing notice string. */
 export function formatRoomError(err: RoomError): string {
   switch (err.code) {
@@ -146,6 +189,7 @@ export class NetWarsRoom {
   private encrypted = false
   private notice: string | null = null
   private noticeCode: RoomErrorCode | null = null
+  private mqttSignalingState: SignalingState = 'connecting'
 
   private eventSeq = 0
   private pingSeq = 0
@@ -187,12 +231,13 @@ export class NetWarsRoom {
     if (this.left) return
     if (this.invite.mode === 'mqtt' && this.invite.password && !canEncryptOverMqtt()) {
       throw new Error(
-        'Encrypted invite links require HTTPS (or http://localhost). Open this page over HTTPS or use Local Tabs mode.'
+        'Encrypted invite links require HTTPS (or http://localhost). Open this page over HTTPS or leave the password blank.'
       )
     }
 
     const sessionAbort = new AbortController()
     this.sessionAbort = sessionAbort
+    this.mqttSignalingState = 'connecting'
 
     let turnConfig: RTCIceServer[] | undefined
     if (turnBrokerUrl && turnBrokerUrl.trim().length > 0 && this.invite.mode === 'mqtt') {
@@ -232,10 +277,22 @@ export class NetWarsRoom {
           : undefined
     this.encrypted = Boolean(usePassword)
 
+    const onMqttStatus = (state: SignalingState): void => {
+      if (this.left || sessionAbort.signal.aborted) return
+      this.mqttSignalingState = state
+      if (state === 'online' && this.noticeCode === 'signaling-error') {
+        this.notice = null
+        this.noticeCode = null
+      }
+      if (this.room) {
+        this.onUpdate?.()
+      }
+    }
+
     const room = joinRoom(this.invite.room, {
       appId: 'netwars-206',
       password: usePassword,
-      signaling: this.invite.mode === 'tab' ? tabSignaling() : mqttSignaling(),
+      signaling: createRoomSignaling(this.invite.mode, onMqttStatus),
       maxPeers: 32,
       ...(turnConfig ? { turnConfig } : {})
     })
@@ -247,7 +304,7 @@ export class NetWarsRoom {
 
     const listen = { signal: sessionAbort.signal }
     room.onSignalingChange((state) => {
-      if (state === 'online' && this.noticeCode === 'signaling-error') {
+      if (this.invite.mode === 'tab' && state === 'online' && this.noticeCode === 'signaling-error') {
         this.notice = null
         this.noticeCode = null
       }
@@ -456,7 +513,10 @@ export class NetWarsRoom {
       roomName: this.invite.room,
       selfPeerId: this.selfPeerId,
       signalingMode: this.invite.mode,
-      signalingState: this.room?.signalingState ?? 'connecting',
+      signalingState:
+        this.invite.mode === 'tab'
+          ? (this.room?.signalingState ?? 'connecting')
+          : this.mqttSignalingState,
       encrypted: this.encrypted,
       turnStatus: this.turnStatus,
       turnMessage: this.turnMessage,
@@ -497,6 +557,7 @@ export class NetWarsRoom {
     this.selfScore = 0
     this.notice = null
     this.noticeCode = null
+    this.mqttSignalingState = 'connecting'
     this.activeWorld = null
   }
 
