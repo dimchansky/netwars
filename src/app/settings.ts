@@ -8,9 +8,15 @@ import type { ControlMode } from '../input/mouse'
 import { isValidRoomName, type SignalingMode } from '../net/invite'
 import type { GraphicsMode } from '../render/meshes'
 import type { FramingMode } from '../render/renderer'
+import { hasDesktopPointerLock } from './mobile'
 
 export type TouchControlsMode = 'auto' | 'on' | 'off'
 export type TouchHandedness = 'left_stick' | 'right_stick'
+
+/** Default to Normal Mouse (Pointer Lock) on desktop browsers with Pointer Lock, else Keyboard. */
+export function defaultControlMode(): ControlMode {
+  return hasDesktopPointerLock() ? 'mouse_normal' : 'keyboard'
+}
 
 export interface UserSettings {
   controlMode: ControlMode
@@ -42,7 +48,7 @@ const STORAGE_KEY = 'netwars.settings.v1'
 
 export function defaultSettings(): UserSettings {
   return {
-    controlMode: 'keyboard',
+    controlMode: defaultControlMode(),
     mouseSensitivity: 1.0,
     soundEnabled: true,
     soundVolume: 0.8,
@@ -107,9 +113,11 @@ export function loadSettings(): UserSettings {
     const parsed = JSON.parse(raw) as Partial<UserSettings>
     return {
       controlMode:
-        parsed.controlMode === 'mouse_normal' || parsed.controlMode === 'mouse_reversed'
+        parsed.controlMode === 'keyboard' ||
+        parsed.controlMode === 'mouse_normal' ||
+        parsed.controlMode === 'mouse_reversed'
           ? parsed.controlMode
-          : 'keyboard',
+          : defaults.controlMode,
       mouseSensitivity:
         typeof parsed.mouseSensitivity === 'number' && Number.isFinite(parsed.mouseSensitivity)
           ? Math.max(0.2, Math.min(3.0, parsed.mouseSensitivity))

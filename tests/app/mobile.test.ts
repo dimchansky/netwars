@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MobileErgonomics } from '../../src/app/mobile'
+import { hasDesktopPointerLock, MobileErgonomics } from '../../src/app/mobile'
+import { defaultControlMode, loadSettings } from '../../src/app/settings'
 import { computeViewportSize } from '../../src/render/renderer'
 
 describe('app/mobile iOS pinch-zoom guards & viewport sizing', () => {
@@ -101,5 +102,55 @@ describe('app/mobile iOS pinch-zoom guards & viewport sizing', () => {
       width: 844,
       height: 390
     })
+  })
+
+  it('detects desktop Pointer Lock cleanly across Node, phone, hybrid laptop, and preserves explicit keyboard setting', () => {
+    // 1. Headless Node (no window/document) -> false -> keyboard default
+    expect(hasDesktopPointerLock()).toBe(false)
+    expect(defaultControlMode()).toBe('keyboard')
+
+    const FakeHTMLElementWithPL = function () {} as unknown as typeof HTMLElement
+    ;(FakeHTMLElementWithPL as unknown as { prototype: Record<string, unknown> }).prototype = {
+      requestPointerLock: () => {}
+    }
+
+    // 2. Coarse-pointer phone -> false
+    vi.stubGlobal('document', {})
+    vi.stubGlobal('HTMLElement', FakeHTMLElementWithPL)
+    vi.stubGlobal('window', {
+      matchMedia: (q: string) => ({ matches: q === '(pointer: coarse)' })
+    })
+    vi.stubGlobal('navigator', { maxTouchPoints: 5 })
+    expect(hasDesktopPointerLock()).toBe(false)
+    expect(defaultControlMode()).toBe('keyboard')
+
+    // 3. Hybrid touchscreen laptop (maxTouchPoints > 0 + pointer: fine + Pointer Lock) -> true -> mouse_normal
+    vi.stubGlobal('window', {
+      matchMedia: (q: string) => ({ matches: q === '(pointer: fine)' })
+    })
+    vi.stubGlobal('navigator', { maxTouchPoints: 10 })
+    expect(hasDesktopPointerLock()).toBe(true)
+    expect(defaultControlMode()).toBe('mouse_normal')
+
+    // Explicit saved 'keyboard' in localStorage is preserved even when desktop default is 'mouse_normal'
+    vi.stubGlobal('localStorage', {
+      getItem: () => JSON.stringify({ controlMode: 'keyboard' }),
+      setItem: () => {}
+    })
+    expect(loadSettings().controlMode).toBe('keyboard')
+
+    // Missing controlMode falls back to desktop default ('mouse_normal')
+    vi.stubGlobal('localStorage', {
+      getItem: () => JSON.stringify({}),
+      setItem: () => {}
+    })
+    expect(loadSettings().controlMode).toBe('mouse_normal')
+
+    // 4. Desktop browser lacking requestPointerLock -> false
+    const FakeHTMLElementNoPL = function () {} as unknown as typeof HTMLElement
+    ;(FakeHTMLElementNoPL as unknown as { prototype: Record<string, unknown> }).prototype = {}
+    vi.stubGlobal('HTMLElement', FakeHTMLElementNoPL)
+    expect(hasDesktopPointerLock()).toBe(false)
+    expect(defaultControlMode()).toBe('keyboard')
   })
 })

@@ -34,6 +34,7 @@ export class MouseInput {
   private locked = false
   private flightActive = false
   private canvas: HTMLCanvasElement | null = null
+  private doc: Document | null = null
 
   /** Fired after `this.locked` has been updated on every pointerlockchange. */
   onPointerLockChange: ((locked: boolean) => void) | null = null
@@ -76,7 +77,8 @@ export class MouseInput {
       }
     }
     this.handlePointerLockChange = () => {
-      const nowLocked = this.canvas !== null && document.pointerLockElement === this.canvas
+      const targetDoc = this.doc ?? (typeof document !== 'undefined' ? document : null)
+      const nowLocked = this.canvas !== null && targetDoc?.pointerLockElement === this.canvas
       const wasLocked = this.locked
       this.locked = nowLocked
       if (!nowLocked) {
@@ -96,6 +98,7 @@ export class MouseInput {
 
   attach(canvas: HTMLCanvasElement, doc: Document = document, win: Window = window): void {
     this.canvas = canvas
+    this.doc = doc
     doc.addEventListener('mousemove', this.handleMouseMove)
     canvas.addEventListener('mousedown', this.handleMouseDown)
     canvas.addEventListener('contextmenu', this.handleContextMenu)
@@ -105,14 +108,18 @@ export class MouseInput {
   }
 
   detach(doc: Document = document, win: Window = window): void {
-    doc.removeEventListener('mousemove', this.handleMouseMove)
+    const targetDoc = this.doc ?? doc
+    targetDoc.removeEventListener('mousemove', this.handleMouseMove)
     this.canvas?.removeEventListener('mousedown', this.handleMouseDown)
     this.canvas?.removeEventListener('contextmenu', this.handleContextMenu)
     win.removeEventListener('mouseup', this.handleMouseUp)
-    doc.removeEventListener('pointerlockchange', this.handlePointerLockChange)
+    targetDoc.removeEventListener('pointerlockchange', this.handlePointerLockChange)
     win.removeEventListener('blur', this.handleBlur)
     this.exitLock()
+    this.locked = false
+    this.fireHeld = false
     this.canvas = null
+    this.doc = null
   }
 
   setMode(mode: ControlMode): void {
@@ -153,9 +160,10 @@ export class MouseInput {
   }
 
   exitLock(): void {
-    if (typeof document !== 'undefined' && document.pointerLockElement) {
+    const targetDoc = this.doc ?? (typeof document !== 'undefined' ? document : null)
+    if (targetDoc && targetDoc.pointerLockElement) {
       try {
-        document.exitPointerLock()
+        targetDoc.exitPointerLock()
       } catch {
         // Ignore
       }
@@ -177,7 +185,7 @@ export class MouseInput {
 
   getSteeringInput(): MouseSteeringInput {
     return {
-      enabled: this.flightActive && this.mode !== 'keyboard',
+      enabled: this.flightActive && this.mode !== 'keyboard' && this.locked,
       mouseX: Math.round(this.x),
       mouseY: Math.round(this.y)
     }

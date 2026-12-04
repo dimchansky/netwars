@@ -40,6 +40,18 @@ export function shouldShowTouchControls(mode: TouchControlsMode): boolean {
   return isTouchDeviceDefault()
 }
 
+/**
+ * Returns true on desktop browsers (including hybrid touchscreen laptops with a fine pointer)
+ * that support Pointer Lock, and false on touch-primary devices or headless/Node environments.
+ */
+export function hasDesktopPointerLock(): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false
+  if (typeof HTMLElement === 'undefined' || !('requestPointerLock' in HTMLElement.prototype)) {
+    return false
+  }
+  return !isTouchDeviceDefault()
+}
+
 export function isStandalonePwa(): boolean {
   if (typeof window === 'undefined') return false
   const nav = navigator as NavigatorWithStandalone

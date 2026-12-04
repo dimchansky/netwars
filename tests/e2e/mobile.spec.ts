@@ -413,9 +413,10 @@ test.describe('Mobile UX & Touch Controls', () => {
     const page = await ctx.newPage()
     await page.goto('/')
 
-    // 1. Remap Accelerate (shift) to Space (which was Fire Laser) -> Fire becomes UNBOUND
+    // 1. Desktop defaults to mouse_normal; remap Accelerate (shift) to Space -> Fire becomes UNBOUND
     await page.getByRole('button', { name: 'Settings' }).click()
     await page.getByTestId('settings-tab-controls').click()
+    await expect(page.getByTestId('settings-control-mode')).toHaveValue('mouse_normal')
     await page.getByTestId('keybind-shift').click()
     await page.keyboard.press('Space')
 
@@ -424,28 +425,27 @@ test.describe('Mobile UX & Touch Controls', () => {
     await expect(page.getByTestId('remap-notice')).toContainText('Fire Laser (now Unbound)')
     await page.getByTestId('settings-done-btn').click()
 
-    // 2. Open F1 Help in keyboard mode -> dynamic SPACE / UNBOUND, NO mouse hints
-    await page.keyboard.press('F1')
-    await expect(page.getByRole('heading', { name: 'Keyboard Controls:' })).toBeVisible()
-    await expect(page.getByTestId('help-row-shift')).toContainText('SPACE')
-    await expect(page.getByTestId('help-row-fire').locator('.nw-help-unbound')).toHaveText('UNBOUND')
-    await expect(page.getByTestId('help-row-pitch')).not.toContainText('MOUSE')
-    await expect(page.getByTestId('help-row-fire')).not.toContainText('LEFT CLICK')
-    await page.keyboard.press('Escape')
-
-    // 3. Switch to mouse_normal -> Keyboard & Mouse Controls + MOUSE Y/X + LEFT/RIGHT CLICK (not red)
-    await page.getByRole('button', { name: 'Settings' }).click()
-    await page.getByTestId('settings-tab-controls').click()
-    await page.getByTestId('settings-control-mode').selectOption('mouse_normal')
-    await page.getByTestId('settings-done-btn').click()
-
+    // 2. Open F1 Help in default mouse_normal mode -> Keyboard & Mouse Controls + MOUSE hints + red UNBOUND only
     await page.keyboard.press('F1')
     await expect(page.getByRole('heading', { name: 'Keyboard & Mouse Controls:' })).toBeVisible()
+    await expect(page.getByTestId('help-row-shift')).toContainText('SPACE')
     await expect(page.getByTestId('help-row-pitch')).toContainText('MOUSE Y')
     await expect(page.getByTestId('help-row-yaw')).toContainText('MOUSE X')
     await expect(page.getByTestId('help-row-fire')).toContainText('LEFT CLICK')
     await expect(page.getByTestId('help-row-fire').locator('.nw-help-unbound')).toHaveText('UNBOUND')
     await expect(page.getByTestId('help-row-missile')).toContainText('RIGHT CLICK')
+    await page.keyboard.press('Escape')
+
+    // 3. Switch to keyboard mode -> Keyboard Controls + NO mouse hints
+    await page.getByRole('button', { name: 'Settings' }).click()
+    await page.getByTestId('settings-tab-controls').click()
+    await page.getByTestId('settings-control-mode').selectOption('keyboard')
+    await page.getByTestId('settings-done-btn').click()
+
+    await page.keyboard.press('F1')
+    await expect(page.getByRole('heading', { name: 'Keyboard Controls:' })).toBeVisible()
+    await expect(page.getByTestId('help-row-pitch')).not.toContainText('MOUSE')
+    await expect(page.getByTestId('help-row-fire')).not.toContainText('LEFT CLICK')
     await page.keyboard.press('Escape')
 
     // 4. Switch to mouse_reversed -> MOUSE Y, reversed
@@ -458,7 +458,7 @@ test.describe('Mobile UX & Touch Controls', () => {
     await expect(page.getByTestId('help-row-pitch')).toContainText('MOUSE Y, reversed')
     await ctx.close()
 
-    // 5. Mobile landscape 844x390: 10-row F1 Help has zero horizontal overflow
+    // 5. Mobile landscape 844x390: defaults to keyboard & 10-row F1 Help has zero horizontal overflow
     const ctxLand = await browser.newContext({
       viewport: { width: 844, height: 390 },
       isMobile: true,
@@ -466,6 +466,10 @@ test.describe('Mobile UX & Touch Controls', () => {
     })
     const pLand = await ctxLand.newPage()
     await pLand.goto('/')
+    await pLand.getByRole('button', { name: 'Settings' }).click()
+    await pLand.getByTestId('settings-tab-controls').click()
+    await expect(pLand.getByTestId('settings-control-mode')).toHaveValue('keyboard')
+    await pLand.getByTestId('settings-done-btn').click()
     await pLand.getByRole('button', { name: 'Controls' }).click()
     await expect(pLand.getByTestId('help-row-pitch')).toBeVisible()
     expect(

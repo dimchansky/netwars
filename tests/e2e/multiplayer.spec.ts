@@ -20,9 +20,9 @@ test.describe('P2P Multiplayer via BroadcastChannel (tabSignaling)', () => {
 
     // F1 opens retro green Help screen and Enter closes it
     await pageA.keyboard.press('F1')
-    await expect(pageA.getByText('Keyboard Controls:')).toBeVisible()
+    await expect(pageA.getByText('Keyboard & Mouse Controls:')).toBeVisible()
     await pageA.keyboard.press('Enter')
-    await expect(pageA.getByText('Keyboard Controls:')).toBeHidden()
+    await expect(pageA.getByText('Keyboard & Mouse Controls:')).toBeHidden()
 
     // Wait for discovery window to enable Claim Ship buttons
     const claim0A = pageA.getByTestId('mp-claim-0')
