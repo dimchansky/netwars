@@ -14,9 +14,14 @@ describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
     }
   })
 
-  it('formats KeyboardEvent.code bindings into concise retro labels', () => {
+  it('formats KeyboardEvent.code bindings into concise retro labels (side-aware Shift/Ctrl)', () => {
     expect(formatKeyCodes(['ArrowUp', 'KeyW'])).toBe('UP / W')
     expect(formatKeyCodes(['ShiftLeft', 'ShiftRight', 'KeyE'])).toBe('SHIFT / E')
+    expect(formatKeyCodes(['ShiftLeft'])).toBe('L-SHIFT')
+    expect(formatKeyCodes(['ShiftRight', 'KeyE'])).toBe('R-SHIFT / E')
+    expect(formatKeyCodes(['ControlLeft', 'ControlRight'])).toBe('CTRL')
+    expect(formatKeyCodes(['ControlLeft'])).toBe('L-CTRL')
+    expect(formatKeyCodes(['ControlRight'])).toBe('R-CTRL')
     expect(formatKeyCodes(['NumpadAdd', 'Equal'])).toBe('NUM + / =')
     expect(formatKeyCodes([])).toBe('UNBOUND')
   })
@@ -114,6 +119,22 @@ describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
       const fallback = loadSettings()
       expect(fallback.lastRoomName).toBe('')
       expect(fallback.lastSignalingMode).toBe('mqtt')
+
+      // Preserves intentionally empty [] bindings, strips non-strings, and deduplicates legacy cross-action conflicts
+      store.set(
+        'netwars.settings.v1',
+        JSON.stringify({
+          keyBindings: {
+            up: ['Space', 123, ''],
+            fire: ['Space'],
+            ctrl: []
+          }
+        })
+      )
+      const deduped = loadSettings()
+      expect(deduped.keyBindings.up).toEqual(['Space'])
+      expect(deduped.keyBindings.fire).toEqual([])
+      expect(deduped.keyBindings.ctrl).toEqual([])
     } finally {
       Object.defineProperty(globalThis, 'localStorage', {
         configurable: true,

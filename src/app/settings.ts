@@ -3,6 +3,7 @@
  */
 
 import { DEFAULT_KEY_BINDINGS, type KeyBindings } from '../input/keyboard'
+import type { KeyName } from '../core/types'
 import type { ControlMode } from '../input/mouse'
 import { isValidRoomName, type SignalingMode } from '../net/invite'
 import type { GraphicsMode } from '../render/meshes'
@@ -65,6 +66,39 @@ export function defaultSettings(): UserSettings {
   }
 }
 
+function sanitizeKeyBindings(raw: unknown, defaults: KeyBindings): KeyBindings {
+  const src =
+    raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Partial<Record<KeyName, unknown>>)
+      : null
+
+  // Step 1: per-key fallback (preserving intentionally empty [] arrays)
+  const merged = {} as KeyBindings
+  for (const action of Object.keys(defaults) as KeyName[]) {
+    const val = src?.[action]
+    if (Array.isArray(val)) {
+      merged[action] = val.filter((c): c is string => typeof c === 'string' && c.length > 0)
+    } else {
+      merged[action] = [...defaults[action]]
+    }
+  }
+
+  // Step 2: cross-action deduplication pass AFTER fallback
+  const seen = new Set<string>()
+  for (const action of Object.keys(defaults) as KeyName[]) {
+    const unique: string[] = []
+    for (const code of merged[action]) {
+      if (!seen.has(code)) {
+        seen.add(code)
+        unique.push(code)
+      }
+    }
+    merged[action] = unique
+  }
+
+  return merged
+}
+
 export function loadSettings(): UserSettings {
   const defaults = defaultSettings()
   try {
@@ -87,9 +121,7 @@ export function loadSettings(): UserSettings {
           : defaults.soundVolume,
       graphicsMode: parsed.graphicsMode === 'lines' ? 'lines' : 'polygons',
       framingMode: parsed.framingMode === '4:3' ? '4:3' : 'widescreen',
-      keyBindings: parsed.keyBindings
-        ? { ...defaults.keyBindings, ...parsed.keyBindings }
-        : defaults.keyBindings,
+      keyBindings: sanitizeKeyBindings(parsed.keyBindings, defaults.keyBindings),
       playerName:
         typeof parsed.playerName === 'string' && parsed.playerName.trim().length > 0
           ? parsed.playerName.trim().slice(0, 16)

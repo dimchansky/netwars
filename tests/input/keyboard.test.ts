@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { KeyboardInput } from '../../src/input/keyboard'
+import { DEFAULT_KEY_BINDINGS, KeyboardInput, remapKeyBinding } from '../../src/input/keyboard'
 
 describe('KeyboardInput latch semantics & safety', () => {
   it('captures held vs tapped latches and consumes taps once', () => {
@@ -91,5 +91,24 @@ describe('KeyboardInput latch semantics & safety', () => {
     kbd.onKeyDown({ code: 'KeyA', preventDefault: prevent })
     expect(prevent).not.toHaveBeenCalled()
     expect(kbd.consumeFrameKeys()).toEqual({})
+  })
+
+  it('deduplicates conflicting bindings in remapKeyBinding() and reports becameUnbound accurately', () => {
+    // Reassigning sole binding (Space from fire -> shift) leaves fire unbound
+    const r1 = remapKeyBinding(DEFAULT_KEY_BINDINGS, 'shift', 'Space')
+    expect(r1.bindings.shift).toEqual(['Space'])
+    expect(r1.bindings.fire).toEqual([])
+    expect(r1.clearedFrom).toEqual([{ action: 'fire', becameUnbound: true }])
+
+    // Reassigning one key from a multi-key binding (ShiftLeft from shift -> fire) keeps ShiftRight + KeyE
+    const r2 = remapKeyBinding(DEFAULT_KEY_BINDINGS, 'fire', 'ShiftLeft')
+    expect(r2.bindings.fire).toEqual(['ShiftLeft'])
+    expect(r2.bindings.shift).toEqual(['ShiftRight', 'KeyE'])
+    expect(r2.clearedFrom).toEqual([{ action: 'shift', becameUnbound: false }])
+
+    // Reassigning same key to same action reports no conflicts
+    const r3 = remapKeyBinding(DEFAULT_KEY_BINDINGS, 'fire', 'Space')
+    expect(r3.bindings.fire).toEqual(['Space'])
+    expect(r3.clearedFrom).toEqual([])
   })
 })

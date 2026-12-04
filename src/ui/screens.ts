@@ -25,7 +25,7 @@ import { defaultSettings, type UserSettings } from '../app/settings'
 import type { ModelName } from '../assets/models'
 import type { KeyName } from '../core/types'
 import type { GyroPermissionState } from '../input/gyro'
-import { PAUSE_CODES } from '../input/keyboard'
+import { PAUSE_CODES, remapKeyBinding } from '../input/keyboard'
 import {
   canEncryptOverMqtt,
   generateRoomName,
@@ -35,9 +35,11 @@ import {
 import type { RoomUiSnapshot } from '../net/room'
 import type { MenuModelSlot } from '../render/renderer'
 
-/** Format KeyboardEvent.code strings into concise retro key labels (e.g. ArrowUp -> UP). */
+/** Format KeyboardEvent.code strings into concise retro key labels (side-aware for Shift/Ctrl). */
 export function formatKeyCodes(codes: readonly string[]): string {
   if (codes.length === 0) return 'UNBOUND'
+  const hasBothShift = codes.includes('ShiftLeft') && codes.includes('ShiftRight')
+  const hasBothCtrl = codes.includes('ControlLeft') && codes.includes('ControlRight')
   const labels: string[] = []
   for (const code of codes) {
     let label: string
@@ -45,8 +47,10 @@ export function formatKeyCodes(codes: readonly string[]): string {
     else if (code === 'ArrowDown') label = 'DOWN'
     else if (code === 'ArrowLeft') label = 'LEFT'
     else if (code === 'ArrowRight') label = 'RIGHT'
-    else if (code === 'ShiftLeft' || code === 'ShiftRight') label = 'SHIFT'
-    else if (code === 'ControlLeft' || code === 'ControlRight') label = 'CTRL'
+    else if (code === 'ShiftLeft') label = hasBothShift ? 'SHIFT' : 'L-SHIFT'
+    else if (code === 'ShiftRight') label = hasBothShift ? 'SHIFT' : 'R-SHIFT'
+    else if (code === 'ControlLeft') label = hasBothCtrl ? 'CTRL' : 'L-CTRL'
+    else if (code === 'ControlRight') label = hasBothCtrl ? 'CTRL' : 'R-CTRL'
     else if (code === 'Space') label = 'SPACE'
     else if (code === 'Enter') label = 'ENTER'
     else if (code === 'NumpadAdd') label = 'NUM +'
@@ -146,6 +150,7 @@ export class GameUi {
   private settingsScrollTop = 0
   private flushPendingInputs: (() => void) | null = null
   private listeningKey: KeyName | null = null
+  private remapNotice: string | null = null
   private pointerLockBanner = false
   private contextLostBanner = false
   private readonly handleRemapKey: (e: KeyboardEvent) => void
@@ -170,16 +175,33 @@ export class GameUi {
       if (!this.listeningKey) return
       e.preventDefault()
       e.stopPropagation()
+      if (e.repeat || !e.code || e.code === 'Unidentified') return
       if (e.code === 'Escape') {
         this.listeningKey = null
         this.render()
         return
       }
-      if (PAUSE_CODES.has(e.code)) {
+      if (PAUSE_CODES.has(e.code) || e.code === 'F1') {
+        this.remapNotice = `${formatKeyCodes([e.code])} is reserved`
+        this.render()
         return
       }
       const settings = structuredClone(this.getSettings())
-      settings.keyBindings[this.listeningKey] = [e.code]
+      const { bindings, clearedFrom } = remapKeyBinding(
+        settings.keyBindings,
+        this.listeningKey,
+        e.code
+      )
+      settings.keyBindings = bindings
+      if (clearedFrom.length > 0) {
+        const keyLabel = formatKeyCodes([e.code])
+        const parts = clearedFrom.map(
+          (c) => `${KEY_LABELS[c.action]}${c.becameUnbound ? ' (now Unbound)' : ''}`
+        )
+        this.remapNotice = `${keyLabel} moved from ${parts.join(', ')}`
+      } else {
+        this.remapNotice = null
+      }
       this.listeningKey = null
       this.callbacks.onUpdateSettings(settings)
       this.render()
@@ -216,6 +238,7 @@ export class GameUi {
     this.flushPendingInputs = null
     this.modal = modal
     this.listeningKey = null
+    this.remapNotice = null
     this.settingsScrollTop = 0
     this.render()
   }
@@ -225,6 +248,7 @@ export class GameUi {
     this.flushPendingInputs = null
     this.modal = 'none'
     this.listeningKey = null
+    this.remapNotice = null
     this.settingsScrollTop = 0
     this.render()
   }
@@ -1517,9 +1541,12 @@ export class GameUi {
   }
 
   private renderControls(): void {
-    const kb = this.getSettings().keyBindings
+    const s = this.getSettings()
+    const kb = s.keyBindings
     const isMp = this.getMpState() !== null
     const isTouch = isTouchDeviceDefault()
+    const mouseActive = s.controlMode !== 'keyboard'
+    const mouseReversed = s.controlMode === 'mouse_reversed'
     const screen = el('div', 'nw-retro-screen nw-retro-solid nw-retro-help')
 
     const topbar = el('div', 'nw-topbar')
@@ -1530,33 +1557,80 @@ export class GameUi {
     screen.appendChild(topbar)
 
     const body = el('div', 'nw-help-body')
-    body.appendChild(
-      el('h2', 'nw-help-heading', isTouch ? 'Controls & Flight Guide:' : 'Keyboard Controls:')
-    )
+    const headingText = isTouch
+      ? 'Controls & Flight Guide:'
+      : mouseActive
+        ? 'Keyboard & Mouse Controls:'
+        : 'Keyboard Controls:'
+    body.appendChild(el('h2', 'nw-help-heading', headingText))
 
-    const steerKeys = `${formatKeyCodes(kb.up)} / ${formatKeyCodes(kb.down)} / ${formatKeyCodes(kb.left)} / ${formatKeyCodes(kb.right)} or MOUSE`
-    const rows: readonly [string, string][] = [
-      [steerKeys, 'Steer Ship'],
-      [formatKeyCodes(kb.shift), 'Accelerate'],
-      [formatKeyCodes(kb.ctrl), 'Decelerate'],
-      [`${formatKeyCodes(kb.fire)} or MOUSE BUTTON`, 'Fire'],
-      [formatKeyCodes(kb.zoom_in), 'Radar zoom in'],
-      [formatKeyCodes(kb.zoom_out), 'Radar zoom out'],
-      [
-        formatKeyCodes(kb.missile),
-        isMp
+    interface HelpToken {
+      text: string
+      unbound?: boolean
+    }
+    const keyTok = (codes: readonly string[]): HelpToken => ({
+      text: formatKeyCodes(codes),
+      unbound: codes.length === 0
+    })
+    const litTok = (text: string): HelpToken => ({ text })
+
+    const rows: readonly { id: string; tokens: readonly HelpToken[]; action: string }[] = [
+      {
+        id: 'pitch',
+        tokens: [
+          keyTok(kb.up),
+          litTok(' · '),
+          keyTok(kb.down),
+          ...(mouseActive
+            ? [litTok(mouseReversed ? ' (or MOUSE Y, reversed)' : ' (or MOUSE Y)')]
+            : [])
+        ],
+        action: 'Pitch Up / Down'
+      },
+      {
+        id: 'yaw',
+        tokens: [
+          keyTok(kb.left),
+          litTok(' · '),
+          keyTok(kb.right),
+          ...(mouseActive ? [litTok(' (or MOUSE X)')] : [])
+        ],
+        action: 'Yaw Left / Right'
+      },
+      { id: 'shift', tokens: [keyTok(kb.shift)], action: 'Accelerate' },
+      { id: 'ctrl', tokens: [keyTok(kb.ctrl)], action: 'Decelerate' },
+      {
+        id: 'fire',
+        tokens: [keyTok(kb.fire), ...(mouseActive ? [litTok(' or LEFT CLICK')] : [])],
+        action: 'Fire'
+      },
+      { id: 'zoom_in', tokens: [keyTok(kb.zoom_in)], action: 'Radar zoom in' },
+      { id: 'zoom_out', tokens: [keyTok(kb.zoom_out)], action: 'Radar zoom out' },
+      {
+        id: 'missile',
+        tokens: [keyTok(kb.missile), ...(mouseActive ? [litTok(' or RIGHT CLICK')] : [])],
+        action: isMp
           ? 'Activate Cloaking Device (Multi-player)'
           : 'Fire Missile (Single-player) / Cloak (Multi-player)'
-      ],
-      ['ESC', 'Exit / Menu'],
-      ['F2 / P', 'Pause game (Single-player only)']
+      },
+      { id: 'esc', tokens: [litTok('ESC')], action: 'Exit / Menu' },
+      { id: 'pause', tokens: [litTok('F2 / P')], action: 'Pause game (Single-player only)' }
     ]
 
     const list = el('div', 'nw-help-list')
-    for (const [keys, action] of rows) {
+    for (const r of rows) {
       const row = el('div', 'nw-help-row')
-      row.appendChild(el('span', 'nw-help-keys', keys))
-      row.appendChild(el('span', 'nw-help-action', action))
+      row.dataset.testid = `help-row-${r.id}`
+      const keysSpan = el('span', 'nw-help-keys')
+      for (const tok of r.tokens) {
+        if (tok.unbound) {
+          keysSpan.appendChild(el('span', 'nw-help-unbound', tok.text))
+        } else {
+          keysSpan.appendChild(document.createTextNode(tok.text))
+        }
+      }
+      row.appendChild(keysSpan)
+      row.appendChild(el('span', 'nw-help-action', r.action))
       list.appendChild(row)
     }
     body.appendChild(list)
@@ -1623,6 +1697,7 @@ export class GameUi {
       this.flushPendingInputs?.()
       this.flushPendingInputs = null
       this.listeningKey = null
+      this.remapNotice = null
       this.settingsTab = next
       this.settingsScrollTop = 0
       this.render()
@@ -1730,18 +1805,19 @@ export class GameUi {
         rangeField('Volume', s.soundVolume, 0, 1, 0.05, (v) => update({ soundVolume: v }))
       )
     } else if (this.settingsTab === 'controls') {
-      body.appendChild(
-        selectField(
-          'Steering Control',
-          s.controlMode,
-          [
-            ['keyboard', 'Keyboard'],
-            ['mouse_normal', 'Normal Mouse (Pointer Lock)'],
-            ['mouse_reversed', 'Reversed Mouse (Pointer Lock)']
-          ],
-          (v) => update({ controlMode: v as UserSettings['controlMode'] })
-        )
+      const steerField = selectField(
+        'Steering Control',
+        s.controlMode,
+        [
+          ['keyboard', 'Keyboard'],
+          ['mouse_normal', 'Normal Mouse (Pointer Lock)'],
+          ['mouse_reversed', 'Reversed Mouse (Pointer Lock)']
+        ],
+        (v) => update({ controlMode: v as UserSettings['controlMode'] })
       )
+      const steerSelect = steerField.querySelector('select')
+      if (steerSelect) steerSelect.dataset.testid = 'settings-control-mode'
+      body.appendChild(steerField)
       body.appendChild(
         rangeField('Mouse Sensitivity', s.mouseSensitivity, 0.3, 2.5, 0.1, (v) =>
           update({ mouseSensitivity: v })
@@ -1751,20 +1827,29 @@ export class GameUi {
       const keyHeading = el('div', 'nw-section-label', 'Key Bindings (click to rebind, ESC to cancel)')
       body.appendChild(keyHeading)
 
+      if (this.remapNotice) {
+        const noticeEl = el('div', 'nw-notice', this.remapNotice)
+        noticeEl.dataset.testid = 'remap-notice'
+        body.appendChild(noticeEl)
+      }
+
       const keyGrid = el('div', 'nw-keybind-grid')
       for (const action of Object.keys(KEY_LABELS) as KeyName[]) {
         const item = el('div', 'nw-keybind-item')
         item.appendChild(el('span', 'nw-keybind-label', KEY_LABELS[action]))
         const isListening = this.listeningKey === action
+        const codes = s.keyBindings[action]
+        const isUnbound = !isListening && codes.length === 0
         const btn = el(
           'button',
-          `nw-btn nw-keybind-btn${isListening ? ' nw-btn-hi' : ''}`,
-          isListening ? 'Press a key...' : s.keyBindings[action].join(', ')
+          `nw-btn nw-keybind-btn${isListening ? ' nw-btn-hi' : ''}${isUnbound ? ' nw-keybind-unbound' : ''}`,
+          isListening ? 'Press a key...' : formatKeyCodes(codes)
         )
         btn.type = 'button'
         btn.dataset.testid = `keybind-${action}`
         btn.addEventListener('click', () => {
           this.listeningKey = action
+          this.remapNotice = null
           this.render()
         })
         item.appendChild(btn)
@@ -1920,6 +2005,7 @@ export class GameUi {
       // Discard pending input flush so stale text fields don't overwrite defaults
       this.flushPendingInputs = null
       this.listeningKey = null
+      this.remapNotice = null
       this.callbacks.onUpdateSettings(defaultSettings())
       this.render()
     })

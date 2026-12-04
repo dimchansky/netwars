@@ -1582,6 +1582,15 @@ body,
   font-weight: 700;
 }
 
+.nw-help-unbound {
+  color: var(--nw-accent);
+}
+
+.nw-keybind-unbound {
+  border-color: rgba(255, 85, 85, 0.75);
+  color: var(--nw-accent);
+}
+
 .nw-help-action {
   color: var(--nw-hi);
   text-align: right;
