@@ -202,7 +202,7 @@ export class MobileErgonomics {
   }
 
   private updateLandscapeHint(): void {
-    if (this.landscapeDismissed) {
+    if (this.landscapeDismissed || !this.flightActive) {
       this.hintBanner.style.display = 'none'
       return
     }

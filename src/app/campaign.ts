@@ -3,6 +3,8 @@
  * Sources: src/main.c, src/screens.c, docs/how-netwars-works/ch14-state.html.
  */
 
+import type { ModelName } from '../assets/models'
+import { ALIEN_BASE_SPECS } from '../core/aliens'
 import {
   addScore,
   identityOrientation,
@@ -13,6 +15,7 @@ import {
 import { BorlandLcgRng, type Rng } from '../core/rng'
 import { stepSinglePlayer } from '../core/step'
 import type {
+  AlienKind,
   FlashKind,
   FrameKeyMap,
   PodState,
@@ -26,11 +29,58 @@ export const MAX_START_LEVEL = 8
 
 export type CampaignPhase =
   | 'title'
+  | 'briefing'
+  | 'level_select'
   | 'level_intro'
   | 'playing'
   | 'paused'
   | 'level_complete'
   | 'high_score_entry'
+
+export interface LevelIntroRow {
+  readonly kind: AlienKind
+  readonly name: string
+  readonly count: number
+  readonly modelName: ModelName
+  readonly speedFactor: number
+  readonly turnFactor: number
+  readonly shieldStrength: number
+}
+
+const LEVEL_INTRO_ORDER: readonly {
+  readonly kind: AlienKind
+  readonly name: string
+  readonly model: ModelName
+}[] = [
+  { kind: 'pirate', name: 'Pirate', model: 'alien_pirate' },
+  { kind: 'fighter', name: 'Fighter', model: 'alien_fighter' },
+  { kind: 'guardian', name: 'Guardian', model: 'alien_guardian' },
+  { kind: 'commander', name: 'Commander', model: 'alien_commander' }
+]
+
+/**
+ * Build the 4 authentic Level Intro rows (src/screens.c L518-553):
+ * - Speed Factor is raw speed (maxSpeed * 4: 500, 700, 1100, 900 on Level 1)
+ * - Turn Factor is maxTurn (24, 24, 32, 32)
+ * - Shield Strength is hitPoints (2, 2, 4, 8)
+ * - Row 4 displays Mutant / alien_mutant when podsLeft === 0
+ */
+export function getLevelIntroRows(world: SinglePlayerWorldState): LevelIntroRow[] {
+  return LEVEL_INTRO_ORDER.map((entry, idx) => {
+    const base = ALIEN_BASE_SPECS[idx]!
+    const maxSpeed = idx === 0 ? world.pirateMaxSpeed : base.maxSpeed
+    const isMutantRow = idx === 3 && world.podsLeft === 0
+    return {
+      kind: entry.kind,
+      name: isMutantRow ? 'Mutant' : entry.name,
+      count: world.alienCounts[idx] ?? 0,
+      modelName: isMutantRow ? 'alien_mutant' : entry.model,
+      speedFactor: Math.round(maxSpeed * 4),
+      turnFactor: base.maxTurn,
+      shieldStrength: base.hitPoints
+    }
+  })
+}
 
 export interface HighScoreEntry {
   initials: string
@@ -114,10 +164,52 @@ export class SinglePlayerCampaign {
   lastLevelSummary: LevelCompleteSummary | null = null
   highScores: HighScoreEntry[]
   private rng: Rng
+  private hasCompletedAnyLevel = false
 
   constructor(rng: Rng = new BorlandLcgRng(Date.now() & 0xffff), highScores?: HighScoreEntry[]) {
     this.rng = rng
     this.highScores = highScores ? [...highScores] : defaultHighScores()
+  }
+
+  /** Enter the single-player Objects Briefing screen (src/screens.c attract_screens). */
+  enterBriefing(): void {
+    this.phase = 'briefing'
+    this.world = null
+    this.prevWorld = null
+    this.activeMessage = null
+    this.lastFlash = null
+    this.lastLevelSummary = null
+    this.hasCompletedAnyLevel = false
+  }
+
+  /** Enter the Select Start Level 1..8 screen (src/screens.c start_level_menu). */
+  enterLevelSelect(): void {
+    this.phase = 'level_select'
+    this.world = null
+    this.prevWorld = null
+    this.activeMessage = null
+    this.lastFlash = null
+    this.lastLevelSummary = null
+    this.hasCompletedAnyLevel = false
+  }
+
+  /**
+   * Handle Escape / Back from Level Intro:
+   * - Before flying any wave: return to Select Start Level.
+   * - Mid-campaign (completed >= 1 wave): check high-score qualification (preserving world
+   *   so high_score_entry can read world.player.score), else return to Briefing.
+   */
+  backFromLevelIntro(): 'level_select' | 'high_score_entry' | 'briefing' {
+    if (!this.hasCompletedAnyLevel) {
+      this.enterLevelSelect()
+      return 'level_select'
+    }
+    if (this.world && qualifiesForHighScore(this.world.player.score, this.highScores)) {
+      this.phase = 'high_score_entry'
+      return 'high_score_entry'
+    }
+    this.enterBriefing()
+    return 'briefing'
   }
 
   /**
@@ -130,6 +222,7 @@ export class SinglePlayerCampaign {
     this.activeMessage = null
     this.lastFlash = null
     this.lastLevelSummary = null
+    this.hasCompletedAnyLevel = false
 
     const initialPods = Array.from({ length: 6 }, () => ({ exists: true, exploding: false }))
     const setup = setupLevel(this.level, initialPods, 6, linesMode)
@@ -174,6 +267,7 @@ export class SinglePlayerCampaign {
     this.activeMessage = null
     this.lastFlash = null
     this.lastLevelSummary = null
+    this.hasCompletedAnyLevel = false
   }
 
   /**
@@ -280,6 +374,7 @@ export class SinglePlayerCampaign {
       totalBonus,
       newScore: this.world.player.score
     }
+    this.hasCompletedAnyLevel = true
     this.phase = 'level_complete'
   }
 

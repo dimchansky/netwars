@@ -6,8 +6,10 @@
  */
 
 import {
+  getLevelIntroRows,
   MAX_START_LEVEL,
   MIN_START_LEVEL,
+  type CampaignPhase,
   type SinglePlayerCampaign
 } from '../app/campaign'
 import {
@@ -18,11 +20,13 @@ import {
   toggleFullscreen
 } from '../app/mobile'
 import { defaultSettings, type UserSettings } from '../app/settings'
+import type { ModelName } from '../assets/models'
 import type { KeyName } from '../core/types'
 import type { GyroPermissionState } from '../input/gyro'
 import { PAUSE_CODES } from '../input/keyboard'
 import type { SignalingMode } from '../net/invite'
 import type { RoomUiSnapshot } from '../net/room'
+import type { MenuModelSlot } from '../render/renderer'
 
 export type ModalView = 'none' | 'settings' | 'high_scores' | 'controls'
 type SettingsTab = 'general' | 'controls' | 'mobile' | 'network'
@@ -45,6 +49,11 @@ export interface MultiplayerUiState {
 }
 
 export interface UiCallbacks {
+  onSelectSinglePlayer(): void
+  onBriefingContinue(): void
+  onBackFromBriefing(): void
+  onBackFromLevelSelect(): void
+  onBackFromLevelIntro(): void
   onStartGame(startLevel: number): void
   onOpenMultiplayer(): void
   onBeginFlight(): void
@@ -86,7 +95,12 @@ const SLOT_COLORS = ['#55ff55', '#22aa22', '#5555ff', '#2244aa']
 export class GameUi {
   private readonly root: HTMLDivElement
   private readonly banner: HTMLDivElement
+  private titleSelection: 0 | 1 = 0
   private startLevel = 1
+  private lastRenderedPhase: CampaignPhase | null = null
+  private slotElements: HTMLElement[] = []
+  private titleOptionBtns: HTMLButtonElement[] = []
+  private levelOptionBtns: HTMLButtonElement[] = []
   private modal: ModalView = 'none'
   private settingsTab: SettingsTab = 'general'
   private settingsScrollTop = 0
@@ -179,6 +193,152 @@ export class GameUi {
     return this.modal !== 'none'
   }
 
+  /** Collect live bounding boxes for currently visible 3D menu model slots (no DOM queries). */
+  collectMenuModelSlots(): MenuModelSlot[] {
+    if (this.modal !== 'none' || this.getMpState() !== null) return []
+    const slots: MenuModelSlot[] = []
+    for (const node of this.slotElements) {
+      const model = node.dataset.model as ModelName | undefined
+      if (!model) continue
+      const spin = node.dataset.spin === 'title' ? 'title' : 'tumble'
+      const rawScale = node.dataset.scale ? Number(node.dataset.scale) : 1
+      slots.push({
+        model,
+        rect: node.getBoundingClientRect(),
+        spin,
+        scale: Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1
+      })
+    }
+    return slots
+  }
+
+  /** Handle keyboard navigation keys on authentic retro menus. */
+  handleMenuKey(code: string): boolean {
+    if (this.modal !== 'none' || this.getMpState() !== null) return false
+    const phase = this.campaign.phase
+
+    if (code === 'F1' && (phase === 'title' || phase === 'briefing')) {
+      this.openModal('controls')
+      return true
+    }
+
+    if (phase === 'title') {
+      if (code === 'ArrowUp' || code === 'KeyW') {
+        this.setTitleSelection(0)
+        return true
+      }
+      if (code === 'ArrowDown' || code === 'KeyS') {
+        this.setTitleSelection(1)
+        return true
+      }
+      return false
+    }
+
+    if (phase === 'level_select') {
+      if (code === 'ArrowUp' || code === 'KeyW') {
+        this.setStartLevel(this.startLevel - 1)
+        return true
+      }
+      if (code === 'ArrowDown' || code === 'KeyS') {
+        this.setStartLevel(this.startLevel + 1)
+        return true
+      }
+      const digitMatch = /^(?:Digit|Numpad)([1-8])$/.exec(code)
+      if (digitMatch) {
+        this.setStartLevel(Number(digitMatch[1]))
+        return true
+      }
+      return false
+    }
+
+    return false
+  }
+
+  /** Handle Enter confirmation on retro menu screens (respecting focused utility buttons). */
+  handleMenuConfirm(): boolean {
+    if (this.modal !== 'none' || this.getMpState() !== null) return false
+    const active = document.activeElement
+    if (active instanceof HTMLElement && active.dataset.menuUtility === 'true') {
+      return false
+    }
+
+    const phase = this.campaign.phase
+    if (phase === 'title') {
+      if (this.titleSelection === 0) {
+        this.callbacks.onSelectSinglePlayer()
+      } else {
+        this.callbacks.onOpenMultiplayer()
+      }
+      return true
+    }
+    if (phase === 'briefing') {
+      this.callbacks.onBriefingContinue()
+      return true
+    }
+    if (phase === 'level_select') {
+      this.callbacks.onStartGame(this.startLevel)
+      return true
+    }
+    return false
+  }
+
+  /** Handle Escape navigation on retro menu screens. */
+  handleMenuEscape(): boolean {
+    if (this.modal !== 'none' || this.getMpState() !== null) return false
+    const phase = this.campaign.phase
+    if (phase === 'briefing') {
+      this.callbacks.onBackFromBriefing()
+      return true
+    }
+    if (phase === 'level_select') {
+      this.callbacks.onBackFromLevelSelect()
+      return true
+    }
+    if (phase === 'level_intro') {
+      this.callbacks.onBackFromLevelIntro()
+      return true
+    }
+    return false
+  }
+
+  private setTitleSelection(next: 0 | 1): void {
+    if (this.titleSelection === next) return
+    this.titleSelection = next
+    for (let i = 0; i < this.titleOptionBtns.length; i++) {
+      const btn = this.titleOptionBtns[i]!
+      const selected = i === next
+      btn.classList.toggle('selected', selected)
+      btn.setAttribute('aria-current', selected ? 'true' : 'false')
+    }
+  }
+
+  private setStartLevel(next: number): void {
+    const clamped = Math.max(MIN_START_LEVEL, Math.min(MAX_START_LEVEL, next))
+    if (this.startLevel === clamped) return
+    this.startLevel = clamped
+    for (let i = 0; i < this.levelOptionBtns.length; i++) {
+      const btn = this.levelOptionBtns[i]!
+      const selected = i + MIN_START_LEVEL === clamped
+      btn.classList.toggle('selected', selected)
+      btn.setAttribute('aria-current', selected ? 'true' : 'false')
+    }
+  }
+
+  private registerSlot(
+    model: ModelName,
+    spin: 'title' | 'tumble',
+    className = 'nw-model-slot',
+    scale = 1
+  ): HTMLDivElement {
+    const slot = el('div', className)
+    slot.dataset.model = model
+    slot.dataset.spin = spin
+    if (scale !== 1) slot.dataset.scale = String(scale)
+    slot.setAttribute('aria-hidden', 'true')
+    this.slotElements.push(slot)
+    return slot
+  }
+
   render(): void {
     if (this.modal === 'settings') {
       const prevBody = this.root.querySelector<HTMLElement>('.nw-settings-body')
@@ -188,6 +348,9 @@ export class GameUi {
     }
     this.root.innerHTML = ''
     this.flushPendingInputs = null
+    this.slotElements = []
+    this.titleOptionBtns = []
+    this.levelOptionBtns = []
 
     if (this.modal === 'settings') {
       this.root.className = 'nw-overlay-root active'
@@ -221,26 +384,44 @@ export class GameUi {
     }
 
     const phase = this.campaign.phase
+    if (phase === 'level_select' && this.lastRenderedPhase !== 'level_select') {
+      // Match original start_level_menu (src/screens.c L66): always start at Level 1 on entry
+      this.startLevel = MIN_START_LEVEL
+    }
+    this.lastRenderedPhase = phase
+
     if (phase === 'playing') {
       this.root.className = 'nw-overlay-root'
       return
     }
 
-    this.root.className = 'nw-overlay-root active'
     switch (phase) {
       case 'title':
+        this.root.className = 'nw-overlay-root active nw-retro-root'
         this.renderTitle()
         break
+      case 'briefing':
+        this.root.className = 'nw-overlay-root active nw-retro-root'
+        this.renderBriefing()
+        break
+      case 'level_select':
+        this.root.className = 'nw-overlay-root active nw-retro-root'
+        this.renderLevelSelect()
+        break
       case 'level_intro':
+        this.root.className = 'nw-overlay-root active nw-retro-root'
         this.renderLevelIntro()
         break
       case 'paused':
+        this.root.className = 'nw-overlay-root active'
         this.renderPause()
         break
       case 'level_complete':
+        this.root.className = 'nw-overlay-root active nw-retro-root'
         this.renderLevelComplete()
         break
       case 'high_score_entry':
+        this.root.className = 'nw-overlay-root active'
         this.renderHighScoreEntry()
         break
     }
@@ -252,65 +433,213 @@ export class GameUi {
     this.banner.remove()
   }
 
+  private makeUtilityButton(label: string, onClick: () => void, testId?: string): HTMLButtonElement {
+    const btn = el('button', 'nw-topbar-btn', label) as HTMLButtonElement
+    btn.type = 'button'
+    btn.dataset.menuUtility = 'true'
+    if (testId) btn.dataset.testid = testId
+    btn.addEventListener('click', onClick)
+    return btn
+  }
+
   private renderTitle(): void {
-    const card = el('div', 'nw-card')
-    card.appendChild(el('h1', 'nw-title', 'NETWARS'))
-    card.appendChild(el('p', 'nw-subtitle', 'BROWSER EDITION · FAITHFUL 2.06 CORE'))
+    const screen = el('div', 'nw-retro-screen nw-retro-title')
 
-    const label = el('div', 'nw-hint', 'Select Start Level (1–8)')
-    label.style.marginTop = '0'
-    card.appendChild(label)
+    // Compact top utility bar
+    const topbar = el('div', 'nw-topbar')
+    topbar.appendChild(el('div', 'nw-topbar-left'))
+    const right = el('div', 'nw-topbar-right')
+    right.appendChild(this.makeUtilityButton('Settings', () => this.openModal('settings')))
+    right.appendChild(this.makeUtilityButton('High Scores', () => this.openModal('high_scores')))
+    right.appendChild(this.makeUtilityButton('Controls', () => this.openModal('controls')))
+    topbar.appendChild(right)
+    screen.appendChild(topbar)
 
-    const grid = el('div', 'nw-level-grid')
-    for (let lvl = MIN_START_LEVEL; lvl <= MAX_START_LEVEL; lvl++) {
+    // Authentic extruded red/yellow NetWars logo (no Novell trademark/copyright)
+    const hero = el('div', 'nw-logo-wrap')
+    const logo = el('h1', 'nw-logo-extruded', 'NetWars')
+    logo.dataset.text = 'NetWars'
+    hero.appendChild(logo)
+    hero.appendChild(el('div', 'nw-logo-release', 'Browser Edition · 2.06 Core'))
+    screen.appendChild(hero)
+
+    // Center rotating 3D player ship
+    screen.appendChild(this.registerSlot('player_ship_0', 'title', 'nw-model-slot nw-title-slot', 1.15))
+
+    // Bottom "Select Game Mode" selector (Single Player / Multi Player only)
+    const modeBox = el('div', 'nw-mode-box')
+    modeBox.appendChild(el('div', 'nw-mode-heading', 'Select Game Mode'))
+
+    const modeList = el('div', 'nw-mode-list')
+    const options: readonly { label: string; testId: string; onSelect: () => void }[] = [
+      {
+        label: 'Single Player Mode',
+        testId: 'btn-singleplayer',
+        onSelect: () => this.callbacks.onSelectSinglePlayer()
+      },
+      {
+        label: 'Multi Player Mode',
+        testId: 'btn-multiplayer',
+        onSelect: () => this.callbacks.onOpenMultiplayer()
+      }
+    ]
+
+    options.forEach((opt, idx) => {
       const btn = el(
         'button',
-        `nw-btn nw-level-btn${lvl === this.startLevel ? ' selected' : ''}`,
-        `L${lvl}`
-      )
-      btn.addEventListener('click', () => {
-        this.startLevel = lvl
-        this.render()
+        `nw-retro-option${this.titleSelection === idx ? ' selected' : ''}`,
+        opt.label
+      ) as HTMLButtonElement
+      btn.type = 'button'
+      btn.dataset.testid = opt.testId
+      btn.setAttribute('aria-current', this.titleSelection === idx ? 'true' : 'false')
+      btn.addEventListener('pointerenter', (e) => {
+        if (e.pointerType === 'mouse') this.setTitleSelection(idx as 0 | 1)
       })
-      grid.appendChild(btn)
+      btn.addEventListener('focus', () => {
+        this.setTitleSelection(idx as 0 | 1)
+      })
+      btn.addEventListener('click', () => {
+        this.setTitleSelection(idx as 0 | 1)
+        opt.onSelect()
+      })
+      this.titleOptionBtns.push(btn)
+      modeList.appendChild(btn)
+    })
+
+    modeBox.appendChild(modeList)
+    screen.appendChild(modeBox)
+    this.root.appendChild(screen)
+  }
+
+  private renderBriefing(): void {
+    const screen = el('div', 'nw-retro-screen nw-retro-briefing')
+
+    const topbar = el('div', 'nw-topbar')
+    const left = el('div', 'nw-topbar-left')
+    left.appendChild(
+      this.makeUtilityButton('← Back (ESC)', () => this.callbacks.onBackFromBriefing(), 'btn-briefing-back')
+    )
+    const right = el('div', 'nw-topbar-right')
+    right.appendChild(this.makeUtilityButton('High Scores', () => this.openModal('high_scores')))
+    right.appendChild(this.makeUtilityButton('Settings', () => this.openModal('settings')))
+    right.appendChild(this.makeUtilityButton('Controls', () => this.openModal('controls')))
+    topbar.appendChild(left)
+    topbar.appendChild(right)
+    screen.appendChild(topbar)
+
+    const body = el('div', 'nw-briefing-body')
+
+    // 1. PROTECT PODS
+    const podSection = el('section', 'nw-briefing-section nw-briefing-pods')
+    podSection.appendChild(el('h2', 'nw-retro-heading', 'PROTECT PODS'))
+    podSection.appendChild(this.registerSlot('pod', 'tumble', 'nw-model-slot nw-briefing-slot-pod', 1.05))
+    body.appendChild(podSection)
+
+    // 2. DESTROY ALIENS
+    const alienSection = el('section', 'nw-briefing-section')
+    alienSection.appendChild(el('h2', 'nw-retro-heading', 'DESTROY ALIENS'))
+    const alienGrid = el('div', 'nw-briefing-grid')
+    const aliens: readonly { model: ModelName; label: string }[] = [
+      { model: 'alien_pirate', label: 'Pirate' },
+      { model: 'alien_fighter', label: 'Fighter' },
+      { model: 'alien_guardian', label: 'Guardian' },
+      { model: 'alien_commander', label: 'Commander' }
+    ]
+    for (const a of aliens) {
+      const item = el('div', 'nw-briefing-item')
+      item.appendChild(this.registerSlot(a.model, 'tumble', 'nw-model-slot nw-briefing-slot'))
+      item.appendChild(el('div', 'nw-briefing-label', a.label))
+      alienGrid.appendChild(item)
     }
-    card.appendChild(grid)
+    alienSection.appendChild(alienGrid)
+    body.appendChild(alienSection)
 
-    const actions = el('div', 'nw-actions')
-    const startBtn = el(
-      'button',
-      'nw-btn nw-btn-primary',
-      `PLAY SINGLE PLAYER (LEVEL ${this.startLevel})`
+    // 3. COLLECT SATELLITES (model_8b76 is the authentic SP missiles satellite, src/screens.c L609)
+    const satSection = el('section', 'nw-briefing-section')
+    satSection.appendChild(el('h2', 'nw-retro-heading', 'COLLECT SATELLITES'))
+    const satGrid = el('div', 'nw-briefing-grid')
+    const sats: readonly { model: ModelName; label: string }[] = [
+      { model: 'satellite_0', label: 'Extra SHIELDS' },
+      { model: 'model_8b76', label: 'Extra MISSILES' },
+      { model: 'satellite_2', label: 'Extra THRUST' },
+      { model: 'satellite_3', label: 'Extra FIRE POWER' }
+    ]
+    for (const s of sats) {
+      const item = el('div', 'nw-briefing-item')
+      item.appendChild(this.registerSlot(s.model, 'tumble', 'nw-model-slot nw-briefing-slot', 0.9))
+      item.appendChild(el('div', 'nw-briefing-label', s.label))
+      satGrid.appendChild(item)
+    }
+    satSection.appendChild(satGrid)
+    body.appendChild(satSection)
+
+    screen.appendChild(body)
+
+    const startPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to start') as HTMLButtonElement
+    startPrompt.type = 'button'
+    startPrompt.dataset.testid = 'btn-briefing-start'
+    startPrompt.addEventListener('click', () => this.callbacks.onBriefingContinue())
+    screen.appendChild(startPrompt)
+
+    this.root.appendChild(screen)
+  }
+
+  private renderLevelSelect(): void {
+    const screen = el('div', 'nw-retro-screen nw-retro-level-select')
+
+    // Large spinning 3D player ship centered behind the 1..8 digits (src/screens.c L54-120)
+    screen.appendChild(
+      this.registerSlot('player_ship_0', 'tumble', 'nw-model-slot nw-level-bg-slot', 1.35)
     )
-    startBtn.addEventListener('click', () => this.callbacks.onStartGame(this.startLevel))
-    actions.appendChild(startBtn)
 
-    const mpBtn = el('button', 'nw-btn nw-btn-hi', 'MULTIPLAYER (P2P)')
-    mpBtn.dataset.testid = 'btn-multiplayer'
-    mpBtn.addEventListener('click', () => this.callbacks.onOpenMultiplayer())
-    actions.appendChild(mpBtn)
-
-    const settingsBtn = el('button', 'nw-btn', 'SETTINGS & KEY BINDINGS')
-    settingsBtn.addEventListener('click', () => this.openModal('settings'))
-    actions.appendChild(settingsBtn)
-
-    const scoresBtn = el('button', 'nw-btn', 'HIGH SCORES')
-    scoresBtn.addEventListener('click', () => this.openModal('high_scores'))
-    actions.appendChild(scoresBtn)
-
-    const helpBtn = el('button', 'nw-btn', 'CONTROLS & RULES')
-    helpBtn.addEventListener('click', () => this.openModal('controls'))
-    actions.appendChild(helpBtn)
-
-    card.appendChild(actions)
-    card.appendChild(
-      el(
-        'p',
-        'nw-hint',
-        'Single-player campaign (6 pods, 4 alien classes) or serverless P2P dogfights (up to 4 players + 28 spectators) via @dimchansky/meshpost.'
-      )
+    const topbar = el('div', 'nw-topbar')
+    const left = el('div', 'nw-topbar-left')
+    left.appendChild(
+      this.makeUtilityButton('← Back (ESC)', () => this.callbacks.onBackFromLevelSelect(), 'btn-level-back')
     )
-    this.root.appendChild(card)
+    topbar.appendChild(left)
+    topbar.appendChild(el('div', 'nw-topbar-right'))
+    screen.appendChild(topbar)
+
+    screen.appendChild(el('h2', 'nw-retro-heading nw-level-heading', 'Select Start Level'))
+
+    const list = el('div', 'nw-level-column')
+    for (let lvl = MIN_START_LEVEL; lvl <= MAX_START_LEVEL; lvl++) {
+      const selected = lvl === this.startLevel
+      const btn = el(
+        'button',
+        `nw-level-row${selected ? ' selected' : ''}`,
+        String(lvl)
+      ) as HTMLButtonElement
+      btn.type = 'button'
+      btn.dataset.testid = `level-option-${lvl}`
+      btn.setAttribute('aria-current', selected ? 'true' : 'false')
+      btn.addEventListener('pointerenter', (e) => {
+        if (e.pointerType === 'mouse') this.setStartLevel(lvl)
+      })
+      btn.addEventListener('focus', () => {
+        this.setStartLevel(lvl)
+      })
+      btn.addEventListener('click', () => {
+        if (this.startLevel === lvl) {
+          this.callbacks.onStartGame(lvl)
+        } else {
+          this.setStartLevel(lvl)
+        }
+      })
+      this.levelOptionBtns.push(btn)
+      list.appendChild(btn)
+    }
+    screen.appendChild(list)
+
+    const startPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to start') as HTMLButtonElement
+    startPrompt.type = 'button'
+    startPrompt.dataset.testid = 'btn-level-start'
+    startPrompt.addEventListener('click', () => this.callbacks.onStartGame(this.startLevel))
+    screen.appendChild(startPrompt)
+
+    this.root.appendChild(screen)
   }
 
   private renderMultiplayerLobby(mp: MultiplayerUiState): void {
@@ -663,39 +992,47 @@ export class GameUi {
   private renderLevelIntro(): void {
     const world = this.campaign.world
     if (!world) return
-    const card = el('div', 'nw-card')
-    card.appendChild(el('h2', 'nw-heading', `LEVEL ${this.campaign.level}`))
 
-    const table = el('table', 'nw-stats')
-    const names = [
-      'Pirates',
-      'Fighters',
-      'Guardians',
-      world.podsLeft === 0 ? 'Mutants' : 'Commanders'
-    ]
-    table.innerHTML = `
-      <thead><tr><th>Alien Wave</th><th>Count</th></tr></thead>
-      <tbody>
-        ${names
-          .map((n, idx) => `<tr><td>${n}</td><td>${world.alienCounts[idx]}</td></tr>`)
-          .join('')}
-        <tr><td><strong>Total Aliens</strong></td><td><strong>${world.aliensLeft}</strong></td></tr>
-        <tr><td>Pods Remaining</td><td>${world.podsLeft} / 6</td></tr>
-      </tbody>
-    `
-    card.appendChild(table)
+    const screen = el('div', 'nw-retro-screen nw-retro-level-intro')
 
-    const actions = el('div', 'nw-actions')
-    const launchBtn = el('button', 'nw-btn nw-btn-hi', 'LAUNCH (ENTER)')
-    launchBtn.addEventListener('click', () => this.callbacks.onBeginFlight())
-    actions.appendChild(launchBtn)
+    const topbar = el('div', 'nw-topbar')
+    const left = el('div', 'nw-topbar-left')
+    left.appendChild(
+      this.makeUtilityButton('← Back (ESC)', () => this.callbacks.onBackFromLevelIntro(), 'btn-intro-back')
+    )
+    topbar.appendChild(left)
+    topbar.appendChild(el('div', 'nw-topbar-right'))
+    screen.appendChild(topbar)
 
-    const backBtn = el('button', 'nw-btn', 'BACK TO TITLE')
-    backBtn.addEventListener('click', () => this.callbacks.onAbandon())
-    actions.appendChild(backBtn)
-    card.appendChild(actions)
+    screen.appendChild(el('h2', 'nw-retro-heading nw-intro-heading', `Level ${this.campaign.level}`))
 
-    this.root.appendChild(card)
+    const rowsWrap = el('div', 'nw-intro-rows')
+    for (const row of getLevelIntroRows(world)) {
+      const rowEl = el('div', 'nw-intro-row')
+      rowEl.dataset.testid = `intro-row-${row.kind}`
+
+      rowEl.appendChild(el('div', 'nw-intro-name', row.name))
+      rowEl.appendChild(el('div', 'nw-intro-count', String(row.count)))
+      rowEl.appendChild(this.registerSlot(row.modelName, 'tumble', 'nw-model-slot nw-intro-slot', 1.05))
+
+      const statsEl = el('div', 'nw-intro-stats')
+      statsEl.innerHTML = `
+        <div class="nw-intro-stat-line"><span class="nw-stat-full">Speed Factor</span><span class="nw-stat-short">Speed</span><span>${row.speedFactor}</span></div>
+        <div class="nw-intro-stat-line"><span class="nw-stat-full">Turn Factor</span><span class="nw-stat-short">Turn</span><span>${row.turnFactor}</span></div>
+        <div class="nw-intro-stat-line"><span class="nw-stat-full">Shield Strength</span><span class="nw-stat-short">Shield</span><span>${row.shieldStrength}</span></div>
+      `
+      rowEl.appendChild(statsEl)
+      rowsWrap.appendChild(rowEl)
+    }
+    screen.appendChild(rowsWrap)
+
+    const contPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to continue') as HTMLButtonElement
+    contPrompt.type = 'button'
+    contPrompt.dataset.testid = 'btn-level-continue'
+    contPrompt.addEventListener('click', () => this.callbacks.onBeginFlight())
+    screen.appendChild(contPrompt)
+
+    this.root.appendChild(screen)
   }
 
   private renderPause(): void {
@@ -726,27 +1063,44 @@ export class GameUi {
   private renderLevelComplete(): void {
     const summary = this.campaign.lastLevelSummary
     if (!summary) return
-    const card = el('div', 'nw-card')
-    card.appendChild(el('h2', 'nw-heading', `LEVEL ${summary.completedLevel} COMPLETED`))
 
-    const table = el('table', 'nw-stats')
-    table.innerHTML = `
-      <tbody>
-        <tr><td>Pods Survived</td><td>${summary.podsSurvived}</td></tr>
-        <tr><td>Bonus per Pod</td><td>${summary.bonusPerPod}</td></tr>
-        <tr><td><strong>Pod Bonus</strong></td><td><strong>+${summary.totalBonus}</strong></td></tr>
-        <tr><td>Shield Recharge</td><td>+8 (max 32)</td></tr>
-        <tr><td><strong>Total Score</strong></td><td><strong>${summary.newScore}</strong></td></tr>
-      </tbody>
-    `
-    card.appendChild(table)
+    const screen = el('div', 'nw-retro-screen nw-retro-complete')
 
-    const actions = el('div', 'nw-actions')
-    const nextBtn = el('button', 'nw-btn nw-btn-hi', 'CONTINUE TO NEXT LEVEL (ENTER)')
-    nextBtn.addEventListener('click', () => this.callbacks.onNextLevel())
-    actions.appendChild(nextBtn)
-    card.appendChild(actions)
-    this.root.appendChild(card)
+    const topbar = el('div', 'nw-topbar')
+    topbar.appendChild(el('div', 'nw-topbar-left', `SCORE: ${summary.newScore}`))
+    topbar.appendChild(el('div', 'nw-topbar-right'))
+    screen.appendChild(topbar)
+
+    screen.appendChild(
+      el('h2', 'nw-retro-heading', `Level ${summary.completedLevel} Completed`)
+    )
+
+    // Authentic row of spinning surviving pods (src/screens.c L170-176)
+    const podRow = el('div', 'nw-complete-pods')
+    for (let i = 0; i < summary.podsSurvived; i++) {
+      podRow.appendChild(this.registerSlot('pod', 'tumble', 'nw-model-slot nw-complete-pod-slot', 1.0))
+    }
+    if (summary.podsSurvived === 0) {
+      podRow.appendChild(el('div', 'nw-briefing-label', 'No Pods Survived — Mutants Incoming'))
+    }
+    screen.appendChild(podRow)
+
+    const bonusInfo = el('div', 'nw-complete-bonus')
+    bonusInfo.appendChild(
+      el('div', 'nw-retro-heading', `Bonus ${summary.podsSurvived} x ${summary.bonusPerPod}`)
+    )
+    bonusInfo.appendChild(
+      el('div', 'nw-briefing-label', `Shields +8 (max 32) · Total Score ${summary.newScore}`)
+    )
+    screen.appendChild(bonusInfo)
+
+    const nextPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to continue') as HTMLButtonElement
+    nextPrompt.type = 'button'
+    nextPrompt.dataset.testid = 'btn-level-next'
+    nextPrompt.addEventListener('click', () => this.callbacks.onNextLevel())
+    screen.appendChild(nextPrompt)
+
+    this.root.appendChild(screen)
   }
 
   private renderHighScoreEntry(): void {

@@ -108,8 +108,11 @@ function syncCaptureState(): void {
   const inSpFlight = !mpUi && campaign.phase === 'playing' && !ui.hasOpenModal
   const inMpFlight = mpUi?.view === 'flight' && mpSession !== null && !ui.hasOpenModal
   const inFlight = inSpFlight || inMpFlight
+  const inGameplayCanvas =
+    inSpFlight || (!mpUi && campaign.phase === 'paused') || (mpSession !== null && mpUi !== null)
   const touchEnabled = shouldShowTouchControls(settings.touchControlsMode)
 
+  renderer.setMenuFullViewport(!inGameplayCanvas)
   keyboard.setFlightActive(inFlight)
   mouse.setFlightActive(inFlight && !touchEnabled)
   touch.setFlightState(inFlight, inMpFlight, Boolean(mpSession?.world.spectator))
@@ -305,6 +308,35 @@ const ui = new GameUi(
   () => settings,
   () => mpUi,
   {
+    onSelectSinglePlayer() {
+      audio.unlock()
+      audio.playEffect(4, 32)
+      campaign.enterBriefing()
+      syncCaptureState()
+      ui.render()
+    },
+    onBriefingContinue() {
+      audio.unlock()
+      audio.playEffect(4, 32)
+      campaign.enterLevelSelect()
+      syncCaptureState()
+      ui.render()
+    },
+    onBackFromBriefing() {
+      campaign.abandonToTitle()
+      syncCaptureState()
+      ui.render()
+    },
+    onBackFromLevelSelect() {
+      campaign.enterBriefing()
+      syncCaptureState()
+      ui.render()
+    },
+    onBackFromLevelIntro() {
+      campaign.backFromLevelIntro()
+      syncCaptureState()
+      ui.render()
+    },
     onStartGame(startLevel) {
       audio.unlock()
       audio.playEffect(4, 32)
@@ -314,6 +346,7 @@ const ui = new GameUi(
     },
     onOpenMultiplayer() {
       audio.unlock()
+      audio.playEffect(4, 32)
       openMultiplayerSetup()
     },
     onBeginFlight() {
@@ -420,8 +453,13 @@ const loop = new GameLoop(
   () => {
     syncCaptureState()
     ui.render()
-  }
+  },
+  () => ui.collectMenuModelSlots()
 )
+
+keyboard.onMenuKey = (code) => {
+  return ui.handleMenuKey(code)
+}
 
 keyboard.onPauseKey = () => {
   if (ui.hasOpenModal) return false
@@ -485,6 +523,8 @@ keyboard.onEscapeKey = () => {
     }
     return
   }
+  if (mpUi) return
+  if (ui.handleMenuEscape()) return
   if (campaign.phase === 'playing') {
     campaign.pause()
     syncCaptureState()
@@ -514,6 +554,15 @@ keyboard.onConfirmKey = () => {
   }
 
   if (mpUi) return false
+
+  const activeEl = document.activeElement
+  if (activeEl instanceof HTMLElement && activeEl.dataset.menuUtility === 'true') {
+    return false
+  }
+
+  if (ui.handleMenuConfirm()) {
+    return true
+  }
 
   if (campaign.phase === 'level_intro') {
     audio.unlock()

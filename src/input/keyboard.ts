@@ -34,9 +34,36 @@ const EDGE_ACTIONS = new Set<KeyName>(['missile', 'zoom_in', 'zoom_out'])
 export interface KeyEventLike {
   code: string
   repeat?: boolean
+  ctrlKey?: boolean
+  metaKey?: boolean
+  altKey?: boolean
   target?: EventTarget | null
   preventDefault: () => void
 }
+
+const MENU_NAV_CODES = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'KeyW',
+  'KeyS',
+  'Digit1',
+  'Digit2',
+  'Digit3',
+  'Digit4',
+  'Digit5',
+  'Digit6',
+  'Digit7',
+  'Digit8',
+  'Numpad1',
+  'Numpad2',
+  'Numpad3',
+  'Numpad4',
+  'Numpad5',
+  'Numpad6',
+  'Numpad7',
+  'Numpad8',
+  'F1'
+])
 
 function isEditableTarget(target: EventTarget | null | undefined): boolean {
   if (!target || typeof target !== 'object') return false
@@ -56,6 +83,8 @@ export class KeyboardInput {
   onEscapeKey: (() => void) | null = null
   /** Return true if a screen transition consumed Enter (prevents leaking into flight missile). */
   onConfirmKey: (() => boolean) | null = null
+  /** Return true if a menu screen consumed a navigation/shortcut key (only when !flightActive). */
+  onMenuKey: ((code: string) => boolean) | null = null
 
   private readonly handleKeyDown: (e: KeyboardEvent) => void
   private readonly handleKeyUp: (e: KeyboardEvent) => void
@@ -127,6 +156,22 @@ export class KeyboardInput {
       if (this.onConfirmKey?.()) {
         e.preventDefault()
         return
+      }
+    }
+
+    if (
+      !this.flightActive &&
+      !isEditableTarget(e.target) &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      MENU_NAV_CODES.has(e.code)
+    ) {
+      if (e.code !== 'F1' || !e.repeat) {
+        if (this.onMenuKey?.(e.code)) {
+          e.preventDefault()
+          return
+        }
       }
     }
 

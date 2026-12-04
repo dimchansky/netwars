@@ -22,9 +22,11 @@ test.describe('Mobile UX & Touch Controls', () => {
     const appleIconRes = await page.request.get('/apple-touch-icon.png')
     expect(appleIconRes.status()).toBe(200)
 
-    // Start Level 1 single player
-    await page.getByRole('button', { name: /PLAY SINGLE PLAYER/i }).click()
-    await page.getByRole('button', { name: /LAUNCH/i }).click()
+    // Traverse authentic 4-screen single-player flow: Title -> Briefing -> Select Level -> Level Intro -> Flight
+    await page.getByTestId('btn-singleplayer').click()
+    await page.getByTestId('btn-briefing-start').click()
+    await page.getByTestId('btn-level-start').click()
+    await page.getByTestId('btn-level-continue').click()
 
     const touchRoot = page.getByTestId('touch-controls')
     await expect(touchRoot).toBeVisible()
@@ -93,8 +95,10 @@ test.describe('Mobile UX & Touch Controls', () => {
     })
     const page = await context.newPage()
     await page.goto('/')
-    await page.getByRole('button', { name: /PLAY SINGLE PLAYER/i }).click()
-    await page.getByRole('button', { name: /LAUNCH/i }).click()
+    await page.getByTestId('btn-singleplayer').click()
+    await page.getByTestId('btn-briefing-start').click()
+    await page.getByTestId('btn-level-start').click()
+    await page.getByTestId('btn-level-continue').click()
 
     await expect(page.getByTestId('touch-controls')).toBeHidden()
     await context.close()
@@ -190,5 +194,104 @@ test.describe('Mobile UX & Touch Controls', () => {
     expect(Math.abs(b0!.y - b3!.y)).toBeLessThanOrEqual(2)
     expect(b3!.x + b3!.width).toBeLessThanOrEqual(390)
     await ctxPort.close()
+  })
+
+  test('navigates authentic 4-screen NetWars 2.06 menu flow across desktop, 4:3, landscape, and portrait', async ({
+    browser
+  }) => {
+    // 1. Desktop 1280x720 + keyboard navigation + 4:3 framing mode + focused utility button guard
+    const ctxDesk = await browser.newContext({ viewport: { width: 1280, height: 720 } })
+    const page = await ctxDesk.newPage()
+    const errors: string[] = []
+    page.on('pageerror', (err) => errors.push(err.message))
+    await page.goto('/')
+
+    // Title screen: Single Player / Multi Player only, NO level selector
+    await expect(page.getByText('Select Game Mode')).toBeVisible()
+    await expect(page.getByTestId('btn-singleplayer')).toBeVisible()
+    await expect(page.getByTestId('btn-multiplayer')).toBeVisible()
+    await expect(page.getByTestId('level-option-1')).toHaveCount(0)
+
+    // Focusing Settings utility button and pressing Enter opens Settings (does not advance menu)
+    const settingsBtn = page.getByRole('button', { name: 'Settings' })
+    await settingsBtn.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('settings-done-btn')).toBeVisible()
+
+    // Switch to 4:3 framing mode, close Settings, verify canvas stays full-viewport on menus
+    await page.locator('.nw-settings-body select').nth(1).selectOption('4:3')
+    await page.getByTestId('settings-done-btn').click()
+    const canvasBox43 = await page.locator('.nw-canvas-3d').boundingBox()
+    expect(canvasBox43?.width).toBe(1280)
+    expect(canvasBox43?.height).toBe(720)
+
+    // Enter on Title -> Objects Briefing with all 9 3D model slots
+    await page.keyboard.press('Enter')
+    await expect(page.getByText('PROTECT PODS')).toBeVisible()
+    await expect(page.getByText('DESTROY ALIENS')).toBeVisible()
+    await expect(page.getByText('COLLECT SATELLITES')).toBeVisible()
+    await expect(page.locator('.nw-model-slot')).toHaveCount(9)
+
+    // Enter on Briefing -> Select Start Level (1..8)
+    await page.keyboard.press('Enter')
+    await expect(page.getByText('Select Start Level')).toBeVisible()
+    await expect(page.getByTestId('level-option-1')).toHaveClass(/selected/)
+    await page.keyboard.press('ArrowDown')
+    await expect(page.getByTestId('level-option-2')).toHaveClass(/selected/)
+
+    // Enter on Level Select -> Level 2 Intro with exact stats & 4 alien 3D slots
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('heading', { name: 'Level 2' })).toBeVisible()
+    await expect(page.locator('.nw-model-slot')).toHaveCount(4)
+    await expect(page.getByTestId('intro-row-pirate')).toContainText('500')
+    await expect(page.getByTestId('intro-row-fighter')).toContainText('700')
+    await expect(page.getByTestId('intro-row-guardian')).toContainText('1100')
+    await expect(page.getByTestId('intro-row-commander')).toContainText('900')
+
+    // Escape navigates cleanly backwards: level_intro -> level_select -> briefing -> title
+    await page.keyboard.press('Escape')
+    await expect(page.getByText('Select Start Level')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByText('PROTECT PODS')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByText('Select Game Mode')).toBeVisible()
+    expect(errors).toEqual([])
+    await ctxDesk.close()
+
+    // 2. Mobile Portrait 390x844: landscape hint stays hidden on menus & Press ENTER is clickable
+    const ctxPort = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true
+    })
+    const pPort = await ctxPort.newPage()
+    await pPort.goto('/')
+    await expect(pPort.locator('.nw-landscape-hint')).toBeHidden()
+    await pPort.getByTestId('btn-singleplayer').click()
+    await expect(pPort.getByText('PROTECT PODS')).toBeVisible()
+    const portOverflow = await pPort
+      .locator('.nw-retro-screen')
+      .evaluate((el) => el.scrollWidth > el.clientWidth + 1)
+    expect(portOverflow).toBe(false)
+    await pPort.getByTestId('btn-briefing-start').click()
+    await expect(pPort.getByText('Select Start Level')).toBeVisible()
+    await pPort.getByTestId('btn-level-start').click()
+    await expect(pPort.getByRole('heading', { name: 'Level 1' })).toBeVisible()
+    await ctxPort.close()
+
+    // 3. Mobile Landscape 844x390: Level Select 1..8 + CTA fit inside 390px height
+    const ctxLand = await browser.newContext({
+      viewport: { width: 844, height: 390 },
+      isMobile: true,
+      hasTouch: true
+    })
+    const pLand = await ctxLand.newPage()
+    await pLand.goto('/')
+    await pLand.getByTestId('btn-singleplayer').click()
+    await pLand.getByTestId('btn-briefing-start').click()
+    const ctaBox = await pLand.getByTestId('btn-level-start').boundingBox()
+    expect(ctaBox).not.toBeNull()
+    expect(ctaBox!.y + ctaBox!.height).toBeLessThanOrEqual(390)
+    await ctxLand.close()
   })
 })

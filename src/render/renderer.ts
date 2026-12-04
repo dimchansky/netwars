@@ -28,7 +28,15 @@ import { ModelCache, type GraphicsMode } from './meshes'
 
 export type FramingMode = 'widescreen' | '4:3'
 
+export interface MenuModelSlot {
+  model: ModelName
+  rect: DOMRectReadOnly
+  spin: 'title' | 'tumble'
+  scale?: number
+}
+
 const VFOV_DEG = 49
+const MENU_VFOV_DEG = 42
 const CAM_NEAR = 0.25
 const CAM_FAR = 4500
 
@@ -147,6 +155,9 @@ export class GameRenderer {
   private readonly renderer: THREE.WebGLRenderer
   private readonly scene = new THREE.Scene()
   private readonly camera = new THREE.PerspectiveCamera(VFOV_DEG, 4 / 3, CAM_NEAR, CAM_FAR)
+  private readonly menuScene = new THREE.Scene()
+  private readonly menuCamera = new THREE.PerspectiveCamera(MENU_VFOV_DEG, 1, 0.1, 200)
+  private readonly logicalSize = new THREE.Vector2()
   private readonly models = new ModelCache()
   private readonly dynamicGroup = new THREE.Group()
   private readonly titleGroup = new THREE.Group()
@@ -191,6 +202,7 @@ export class GameRenderer {
 
   private graphicsMode: GraphicsMode = 'polygons'
   private framingMode: FramingMode = 'widescreen'
+  private fullViewportForMenus = true
   private contextLost = false
   onContextLostChange: ((lost: boolean) => void) | null = null
   private readonly onContextLost: (e: Event) => void
@@ -264,13 +276,23 @@ export class GameRenderer {
     this.resize()
   }
 
+  /**
+   * Keep the 3D canvas full-viewport during menu screens so 4:3 framing never
+   * clips or hides DOM-anchored 3D menu model slots on desktop or portrait mobile.
+   */
+  setMenuFullViewport(active: boolean): void {
+    if (this.fullViewportForMenus === active) return
+    this.fullViewportForMenus = active
+    this.resize()
+  }
+
   getViewportRect(): { x: number; y: number; width: number; height: number } {
     const { width: w, height: h } = computeViewportSize(
       window.innerWidth,
       window.innerHeight,
       window.visualViewport
     )
-    if (this.framingMode === '4:3') {
+    if (this.framingMode === '4:3' && !this.fullViewportForMenus) {
       const targetAspect = 4 / 3
       if (w / h > targetAspect) {
         const vw = Math.round(h * targetAspect)
@@ -309,6 +331,92 @@ export class GameRenderer {
     this.titleGroup.rotation.y = Math.sin(timeSec * 0.6) * 0.45
     this.titleGroup.rotation.x = Math.sin(timeSec * 0.4) * 0.15
     this.renderer.render(this.scene, this.camera)
+  }
+
+  /**
+   * Render DOM-anchored 3D menu model slots using per-slot WebGL viewports and scissors.
+   * Reproduces NetWars 2.06's per-model centered perspective projection (src/screens.c)
+   * with zero per-frame allocations and full DPR / clipping safety.
+   */
+  renderMenuSlots(slots: readonly MenuModelSlot[], timeSec: number, showStars = false): void {
+    if (this.contextLost) return
+    this.renderer.getSize(this.logicalSize)
+    const logicalW = this.logicalSize.x
+    const logicalH = this.logicalSize.y
+    if (logicalW <= 0 || logicalH <= 0) return
+
+    const canvasRect = this.canvas.getBoundingClientRect()
+    const halfFovTan = Math.tan((MENU_VFOV_DEG * Math.PI) / 360)
+
+    this.renderer.autoClear = false
+    try {
+      this.renderer.setScissorTest(false)
+      this.renderer.setViewport(0, 0, logicalW, logicalH)
+      this.renderer.setClearColor(FLASH_HEX_NONE, 1)
+      this.renderer.clear(true, true, true)
+
+      if (showStars) {
+        this.dynamicGroup.visible = false
+        this.titleGroup.visible = false
+        this.camera.position.set(0, 0, 22)
+        this.camera.quaternion.identity()
+        this.starField.position.copy(this.camera.position)
+        this.starField.rotation.set(timeSec * 0.015, timeSec * 0.04, 0)
+        this.renderer.render(this.scene, this.camera)
+      }
+
+      this.renderer.setScissorTest(true)
+      for (let i = 0; i < slots.length; i++) {
+        const slot = slots[i]!
+        const left = slot.rect.left - canvasRect.left
+        const top = slot.rect.top - canvasRect.top
+        const w = slot.rect.width
+        const h = slot.rect.height
+        if (w < 2 || h < 2) continue
+
+        // WebGL viewport/scissor origin is bottom-left in CSS logical pixels
+        const bottomY = logicalH - (top + h)
+        const clampedLeft = Math.max(0, Math.floor(left))
+        const clampedBottom = Math.max(0, Math.floor(bottomY))
+        const clampedRight = Math.min(logicalW, Math.ceil(left + w))
+        const clampedTop = Math.min(logicalH, Math.ceil(bottomY + h))
+        const clampedW = clampedRight - clampedLeft
+        const clampedH = clampedTop - clampedBottom
+        if (clampedW <= 0 || clampedH <= 0) continue
+
+        this.renderer.setViewport(left, bottomY, w, h)
+        this.renderer.setScissor(clampedLeft, clampedBottom, clampedW, clampedH)
+        this.renderer.clearDepth()
+
+        const aspect = w / h
+        this.menuCamera.aspect = aspect
+        const radius = this.models.getRadius(slot.model)
+        const scale = slot.scale ?? 1
+        const baseDist = (radius / halfFovTan) * (1.28 / scale)
+        const dist = aspect < 1 ? baseDist / aspect : baseDist
+        this.menuCamera.position.set(0, 0, dist)
+        this.menuCamera.lookAt(0, 0, 0)
+        this.menuCamera.updateProjectionMatrix()
+
+        const mesh = this.getPooledModel(`menu:${i}`, slot.model)
+        mesh.position.set(0, 0, 0)
+        mesh.scale.setScalar(1)
+        if (slot.spin === 'title') {
+          mesh.rotation.set(0.22 + Math.sin(timeSec * 0.5) * 0.12, timeSec * 0.85, 0)
+        } else {
+          mesh.rotation.set(timeSec * 0.95, timeSec * 0.72, timeSec * 0.48)
+        }
+
+        this.menuScene.add(mesh)
+        this.renderer.render(this.menuScene, this.menuCamera)
+        this.menuScene.remove(mesh)
+      }
+    } finally {
+      this.menuScene.clear()
+      this.renderer.setScissorTest(false)
+      this.renderer.setViewport(0, 0, logicalW, logicalH)
+      this.renderer.autoClear = true
+    }
   }
 
   /** Render one interpolated gameplay frame. */

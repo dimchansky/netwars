@@ -740,3 +740,511 @@ body,
     padding-top: 8px;
   }
 }
+
+/* ============================================================================
+ * Authentic NetWars 2.06 Retro 3D Menu Screens (Phase 6)
+ * ============================================================================ */
+
+.nw-overlay-root.nw-retro-root {
+  background: transparent;
+  padding: 0;
+  align-items: stretch;
+  justify-content: stretch;
+}
+
+.nw-retro-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  overflow-y: auto;
+  overflow-x: hidden;
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  font-family: var(--nw-font-mono);
+}
+
+.nw-topbar {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 1080px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.nw-topbar-left,
+.nw-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--nw-accent);
+  font-size: 0.82rem;
+  letter-spacing: 0.05em;
+}
+
+.nw-topbar-btn {
+  appearance: none;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 85, 85, 0.45);
+  border-radius: 3px;
+  color: #e6ecf7;
+  font-family: var(--nw-font-mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.05em;
+  padding: 5px 10px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+
+.nw-topbar-btn:hover,
+.nw-topbar-btn:focus-visible {
+  outline: none;
+  border-color: var(--nw-hi);
+  color: var(--nw-hi);
+  background: rgba(85, 255, 85, 0.1);
+}
+
+.nw-model-slot {
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
+.nw-retro-heading {
+  position: relative;
+  z-index: 2;
+  margin: 0;
+  color: var(--nw-accent);
+  font-family: var(--nw-font-mono);
+  font-size: clamp(0.95rem, 2.4vh, 1.3rem);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-align: center;
+}
+
+.nw-retro-prompt {
+  position: relative;
+  z-index: 2;
+  appearance: none;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: var(--nw-accent);
+  font-family: var(--nw-font-mono);
+  font-size: clamp(0.92rem, 2.2vh, 1.15rem);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 7px 18px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+
+.nw-retro-prompt:hover,
+.nw-retro-prompt:focus-visible {
+  outline: none;
+  border-color: var(--nw-hi);
+  color: var(--nw-hi);
+  background: rgba(85, 255, 85, 0.08);
+}
+
+/* --- Screen 1: Title / Select Game Mode --- */
+
+.nw-logo-wrap {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-top: clamp(2px, 1.5vh, 14px);
+  flex-shrink: 0;
+}
+
+.nw-logo-extruded {
+  margin: 0;
+  font-family: 'Impact', 'Arial Black', var(--nw-font-mono);
+  font-size: clamp(2.8rem, 11vw, 5.8rem);
+  font-weight: 900;
+  line-height: 0.96;
+  letter-spacing: 0.06em;
+  color: #ff5555;
+  text-shadow:
+    2px -2px 0 #ffff55,
+    4px -4px 0 #ffff55,
+    6px -6px 0 #eeee44,
+    8px -8px 0 #dddd33,
+    10px -10px 0 #b8b822,
+    0 12px 26px rgba(0, 0, 0, 0.7);
+}
+
+.nw-logo-release {
+  font-size: clamp(0.75rem, 1.8vh, 0.96rem);
+  color: #ffffff;
+  letter-spacing: 0.1em;
+}
+
+.nw-title-slot {
+  width: min(440px, 76vw);
+  flex: 1 1 180px;
+  min-height: 110px;
+  max-height: 360px;
+}
+
+.nw-mode-box {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: clamp(4px, 2vh, 18px);
+  flex-shrink: 0;
+}
+
+.nw-mode-heading {
+  color: #ffffff;
+  font-size: clamp(0.9rem, 2.2vh, 1.12rem);
+  letter-spacing: 0.08em;
+  margin-bottom: 4px;
+}
+
+.nw-mode-list {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.nw-retro-option {
+  appearance: none;
+  min-width: min(290px, 82vw);
+  background: transparent;
+  border: 2px solid transparent;
+  color: #ffffff;
+  font-family: var(--nw-font-mono);
+  font-size: clamp(0.92rem, 2.2vh, 1.12rem);
+  letter-spacing: 0.07em;
+  padding: 6px 18px;
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 0.08s ease, background 0.08s ease;
+}
+
+.nw-retro-option.selected,
+.nw-retro-option:focus-visible {
+  outline: none;
+  border-color: var(--nw-hi);
+  background: rgba(85, 255, 85, 0.06);
+}
+
+/* --- Screen 2: Objects Briefing (PROTECT PODS / DESTROY ALIENS / COLLECT SATELLITES) --- */
+
+.nw-briefing-body {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 980px;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  align-items: center;
+  gap: clamp(6px, 1.4vh, 16px);
+  padding: 4px 0;
+}
+
+.nw-briefing-section {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(4px, 1vh, 10px);
+}
+
+.nw-briefing-slot-pod {
+  width: clamp(92px, 15vw, 150px);
+  height: clamp(62px, 14vh, 112px);
+}
+
+.nw-briefing-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: clamp(6px, 1.5vw, 16px);
+}
+
+.nw-briefing-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nw-briefing-slot {
+  width: 100%;
+  max-width: 170px;
+  height: clamp(58px, 13.5vh, 114px);
+}
+
+.nw-briefing-label {
+  color: var(--nw-accent);
+  font-size: clamp(0.72rem, 1.7vh, 0.94rem);
+  letter-spacing: 0.04em;
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* --- Screen 3: Select Start Level (1..8 over spinning player ship) --- */
+
+.nw-level-bg-slot {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(560px, 86vw);
+  height: min(440px, 72dvh);
+  z-index: 0;
+}
+
+.nw-level-heading {
+  margin-top: 2px;
+}
+
+.nw-level-column {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(1px, 0.5vh, 6px);
+  flex: 1 1 auto;
+}
+
+.nw-level-row {
+  appearance: none;
+  width: min(280px, 68vw);
+  height: clamp(28px, 7.6dvh, 48px);
+  background: transparent;
+  border: 2px solid transparent;
+  color: var(--nw-accent);
+  font-family: var(--nw-font-mono);
+  font-size: clamp(1.25rem, 4.4dvh, 2.2rem);
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-shadow: 0 0 6px rgba(0, 0, 0, 0.85);
+}
+
+.nw-level-row.selected,
+.nw-level-row:focus-visible {
+  outline: none;
+  border-color: var(--nw-hi);
+  background: rgba(85, 255, 85, 0.06);
+}
+
+/* --- Screen 4: Level Intro / Wave Preview --- */
+
+.nw-intro-rows {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 920px;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  gap: clamp(4px, 1.2vh, 14px);
+}
+
+.nw-intro-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 1.1fr) minmax(38px, 0.5fr) minmax(96px, 1.2fr) minmax(170px, 1.7fr);
+  align-items: center;
+  gap: clamp(8px, 2vw, 24px);
+}
+
+.nw-intro-name {
+  color: var(--nw-accent);
+  font-size: clamp(0.88rem, 2.2vh, 1.18rem);
+  letter-spacing: 0.06em;
+  text-align: left;
+}
+
+.nw-intro-count {
+  color: var(--nw-accent);
+  font-size: clamp(1.35rem, 4.2vh, 2.25rem);
+  font-weight: 800;
+  text-align: center;
+}
+
+.nw-intro-slot {
+  width: 100%;
+  height: clamp(54px, 13dvh, 108px);
+}
+
+.nw-intro-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--nw-accent);
+  font-size: clamp(0.72rem, 1.85dvh, 0.98rem);
+  letter-spacing: 0.04em;
+}
+
+.nw-intro-stat-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.nw-stat-short {
+  display: none;
+}
+
+/* --- Level Complete (Spinning Surviving Pods) --- */
+
+.nw-complete-pods {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 820px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-height: 96px;
+}
+
+.nw-complete-pod-slot {
+  width: clamp(68px, 12vw, 116px);
+  height: clamp(68px, 14vh, 116px);
+}
+
+.nw-complete-bonus {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+/* --- Responsive: Mobile Portrait (< 560px) --- */
+
+@media (max-width: 560px) {
+  .nw-briefing-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .nw-briefing-slot-pod {
+    height: 68px;
+  }
+  .nw-briefing-slot {
+    height: 64px;
+  }
+  .nw-briefing-label {
+    font-size: 0.72rem;
+    white-space: normal;
+  }
+  .nw-intro-row {
+    grid-template-columns: minmax(74px, 1fr) 30px minmax(72px, 1fr) minmax(112px, 1.35fr);
+    gap: 6px;
+  }
+  .nw-intro-name {
+    font-size: 0.78rem;
+  }
+  .nw-intro-count {
+    font-size: 1.3rem;
+  }
+  .nw-intro-slot {
+    height: 66px;
+  }
+  .nw-intro-stats {
+    font-size: 0.7rem;
+  }
+}
+
+@media (max-width: 420px) {
+  .nw-stat-full {
+    display: none;
+  }
+  .nw-stat-short {
+    display: inline;
+  }
+  .nw-topbar-btn {
+    padding: 4px 7px;
+    font-size: 0.7rem;
+  }
+}
+
+/* --- Responsive: Mobile Landscape (max-height: 500px, e.g. 844x390) --- */
+
+@media (max-height: 500px) {
+  .nw-retro-screen {
+    padding-top: max(6px, env(safe-area-inset-top));
+    padding-bottom: max(6px, env(safe-area-inset-bottom));
+  }
+  .nw-logo-extruded {
+    font-size: clamp(2.1rem, 11dvh, 3.2rem);
+    text-shadow:
+      1px -1px 0 #ffff55,
+      3px -3px 0 #ffff55,
+      5px -5px 0 #dddd33,
+      7px -7px 0 #b8b822;
+  }
+  .nw-title-slot {
+    min-height: 76px;
+    max-height: 145px;
+  }
+  .nw-mode-box {
+    gap: 3px;
+    margin-bottom: 2px;
+  }
+  .nw-retro-option {
+    padding: 4px 14px;
+    font-size: 0.88rem;
+  }
+  .nw-briefing-body {
+    gap: 4px;
+    padding: 0;
+  }
+  .nw-briefing-slot-pod {
+    height: 48px;
+  }
+  .nw-briefing-slot {
+    height: 46px;
+  }
+  .nw-briefing-label {
+    font-size: 0.7rem;
+  }
+  .nw-level-row {
+    height: clamp(24px, 7.2dvh, 32px);
+    font-size: clamp(1.05rem, 5.2dvh, 1.4rem);
+  }
+  .nw-intro-slot {
+    height: clamp(42px, 13dvh, 62px);
+  }
+  .nw-intro-stats {
+    font-size: 0.68rem;
+  }
+  .nw-retro-prompt {
+    padding: 4px 14px;
+    font-size: 0.86rem;
+  }
+}

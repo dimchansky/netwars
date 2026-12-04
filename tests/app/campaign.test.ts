@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   defaultHighScores,
+  getLevelIntroRows,
   insertHighScore,
   qualifiesForHighScore,
   SinglePlayerCampaign
@@ -82,5 +83,103 @@ describe('SinglePlayerCampaign (ch14-state.html / src/screens.c)', () => {
     const updated = insertHighScore(table, 'nw', 15000)
     expect(updated[0]).toEqual({ initials: 'NW', score: 15000 })
     expect(updated).toHaveLength(10)
+  })
+
+  it('supports authentic 4-screen menu flow transitions and mid-campaign Esc from level_intro', () => {
+    const c = new SinglePlayerCampaign(new BorlandLcgRng(1))
+    expect(c.phase).toBe('title')
+
+    c.enterBriefing()
+    expect(c.phase).toBe('briefing')
+
+    c.enterLevelSelect()
+    expect(c.phase).toBe('level_select')
+
+    c.startNewGame(3, false)
+    expect(c.phase).toBe('level_intro')
+    expect(c.level).toBe(3)
+
+    // Back from initial unstarted level_intro returns to level_select
+    expect(c.backFromLevelIntro()).toBe('level_select')
+    expect(c.phase).toBe('level_select')
+    expect(c.world).toBeNull()
+
+    // Start, complete level 1 (score = 6000 > 1000 lowest high score), advance to level 2 intro
+    c.startNewGame(1, false)
+    c.beginFlight()
+    c.world!.aliensLeft = 0
+    c.step({})
+    expect(c.phase).toBe('level_complete')
+    c.advanceToNextLevel(false)
+    expect(c.phase).toBe('level_intro')
+
+    // Esc mid-campaign with qualifying score enters high_score_entry and preserves world.player.score
+    expect(c.backFromLevelIntro()).toBe('high_score_entry')
+    expect(c.phase).toBe('high_score_entry')
+    expect(c.world?.player.score).toBe(6000)
+  })
+
+  it('computes exact Level Intro rows (500/700/1100/900 on Level 1, Pirate scaling, and Mutant swap)', () => {
+    const c = new SinglePlayerCampaign(new BorlandLcgRng(1))
+    c.startNewGame(1, false)
+    const rowsL1 = getLevelIntroRows(c.world!)
+    expect(rowsL1).toEqual([
+      {
+        kind: 'pirate',
+        name: 'Pirate',
+        count: 8,
+        modelName: 'alien_pirate',
+        speedFactor: 500,
+        turnFactor: 24,
+        shieldStrength: 2
+      },
+      {
+        kind: 'fighter',
+        name: 'Fighter',
+        count: 0,
+        modelName: 'alien_fighter',
+        speedFactor: 700,
+        turnFactor: 24,
+        shieldStrength: 2
+      },
+      {
+        kind: 'guardian',
+        name: 'Guardian',
+        count: 0,
+        modelName: 'alien_guardian',
+        speedFactor: 1100,
+        turnFactor: 32,
+        shieldStrength: 4
+      },
+      {
+        kind: 'commander',
+        name: 'Commander',
+        count: 0,
+        modelName: 'alien_commander',
+        speedFactor: 900,
+        turnFactor: 32,
+        shieldStrength: 8
+      }
+    ])
+
+    // Zero pods remaining -> row 4 swaps to Mutant / alien_mutant (src/screens.c L524-527)
+    c.world!.podsLeft = 0
+    const mutantRows = getLevelIntroRows(c.world!)
+    expect(mutantRows[3]?.name).toBe('Mutant')
+    expect(mutantRows[3]?.modelName).toBe('alien_mutant')
+
+    // Pirate speed scales from 500 (L1-8) -> 600 (L9) -> 1000 (L13+)
+    c.startNewGame(8, false)
+    for (let lvl = 8; lvl < 13; lvl++) {
+      c.beginFlight()
+      c.world!.aliensLeft = 0
+      c.step({})
+      c.advanceToNextLevel(false)
+      if (lvl === 8) {
+        expect(getLevelIntroRows(c.world!)[0]?.speedFactor).toBe(600)
+      }
+    }
+    expect(c.level).toBe(13)
+    expect(getLevelIntroRows(c.world!)[0]?.speedFactor).toBe(1000)
   })
 })

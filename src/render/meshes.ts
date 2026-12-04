@@ -105,8 +105,21 @@ function buildModelGeometries(model: ModelData): BuiltModelGeometries {
   return { polyGeo, lineGeo, wireframeGeo }
 }
 
+/** Compute bounding sphere radius around origin in Three.js units (matches buildModelGeometries). */
+export function computeModelRadius(name: ModelName): number {
+  const model: ModelData = MODELS[name]
+  let maxDistSq = 0
+  for (const v of model.vertices) {
+    const [x, y, z] = nwModelVertexToThree(v, model.scale, model.startupOffset)
+    const dSq = x * x + y * y + z * z
+    if (dSq > maxDistSq) maxDistSq = dSq
+  }
+  return Math.max(0.1, Math.sqrt(maxDistSq))
+}
+
 export class ModelCache {
   private readonly cache = new Map<ModelName, BuiltModelGeometries>()
+  private readonly radiusCache = new Map<ModelName, number>()
   private readonly polyMat = new THREE.MeshBasicMaterial({
     vertexColors: true,
     side: THREE.FrontSide
@@ -114,6 +127,15 @@ export class ModelCache {
   private readonly lineMat = new THREE.LineBasicMaterial({
     vertexColors: true
   })
+
+  getRadius(name: ModelName): number {
+    let r = this.radiusCache.get(name)
+    if (r === undefined) {
+      r = computeModelRadius(name)
+      this.radiusCache.set(name, r)
+    }
+    return r
+  }
 
   getGeometries(name: ModelName): BuiltModelGeometries {
     let entry = this.cache.get(name)

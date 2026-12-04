@@ -18,9 +18,20 @@ import type { KeyboardInput } from '../input/keyboard'
 import type { MouseInput } from '../input/mouse'
 import { mergeFrameKeys, TOUCH_PARK_X, TOUCH_PARK_Y, type TouchControls } from '../input/touch'
 import type { NetWarsRoom } from '../net/room'
-import type { GameRenderer } from '../render/renderer'
-import type { SinglePlayerCampaign } from './campaign'
+import type { GameRenderer, MenuModelSlot } from '../render/renderer'
+import type { CampaignPhase, SinglePlayerCampaign } from './campaign'
 import type { UserSettings } from './settings'
+
+function isMenuRenderPhase(phase: CampaignPhase): boolean {
+  return (
+    phase === 'title' ||
+    phase === 'briefing' ||
+    phase === 'level_select' ||
+    phase === 'level_intro' ||
+    phase === 'level_complete' ||
+    phase === 'high_score_entry'
+  )
+}
 
 const STEP_MS = 1000 / SINGLE_PLAYER_HZ // 54.925401 ms (authentic 18.2065 Hz)
 
@@ -59,7 +70,8 @@ export class GameLoop {
     private readonly touch: TouchControls,
     private readonly gyro: GyroInput,
     private getSettings: () => UserSettings,
-    onPhaseChange: () => void
+    onPhaseChange: () => void,
+    private readonly getMenuSlots: () => MenuModelSlot[] = () => []
   ) {
     this.onPhaseChange = onPhaseChange
   }
@@ -106,10 +118,8 @@ export class GameLoop {
 
     const phase = this.campaign.phase
 
-    if (phase === 'title' || phase === 'level_intro' || phase === 'high_score_entry') {
-      this.touch.setDeathConfirmPrompt('none')
-      this.hud.clear()
-      this.renderer.renderTitle(now / 1000)
+    if (isMenuRenderPhase(phase)) {
+      this.renderMenuFrame(now, phase)
       return
     }
 
@@ -140,6 +150,12 @@ export class GameLoop {
       if (steps === MAX_CATCHUP_STEPS && this.accumulator > STEP_MS) {
         this.accumulator = 0
       }
+    }
+
+    // Re-check phase after stepping so playing -> level_complete never flashes 1 frame of world+HUD
+    if (isMenuRenderPhase(this.campaign.phase)) {
+      this.renderMenuFrame(now, this.campaign.phase)
+      return
     }
 
     if (this.campaign.world) {
@@ -233,6 +249,17 @@ export class GameLoop {
       insetRight,
       viewport
     })
+  }
+
+  private renderMenuFrame(now: number, phase: CampaignPhase): void {
+    this.touch.setDeathConfirmPrompt('none')
+    this.hud.clear()
+    const slots = this.getMenuSlots()
+    if (slots.length > 0) {
+      this.renderer.renderMenuSlots(slots, now / 1000, phase === 'title')
+    } else {
+      this.renderer.renderTitle(now / 1000)
+    }
   }
 
   private computeHudInsets(vw: number, vh: number): { insetLeft: number; insetRight: number } {
