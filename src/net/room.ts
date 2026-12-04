@@ -24,6 +24,7 @@ import {
   type Signaling,
   type SignalingState
 } from '@dimchansky/meshpost'
+import { SINGLE_PLAYER_HZ } from '../core/constants'
 import {
   applyRemotePeerSnapshot,
   type IncomingHitEvent,
@@ -32,6 +33,7 @@ import {
   type OutgoingHitEvent,
   type OutgoingSatEvent
 } from '../core/multiplayer'
+import { PeerInterpolationManager, type SampledPeerState } from './jitter'
 import {
   canEncryptOverMqtt,
   type InviteParams,
@@ -72,6 +74,7 @@ export interface PeerInfo {
   role: PeerRole
   slot: number
   away: boolean
+  silent: boolean
   compatible: boolean
   incompatibleReason: string | null
   rttMs: number | null
@@ -176,6 +179,7 @@ export class NetWarsRoom {
   private slots: SlotRegistry | null = null
   private readonly peers = new Map<string, PeerInfo>()
   private readonly busyUnreliable = new Set<string>()
+  private readonly interp = new PeerInterpolationManager(1000 / SINGLE_PLAYER_HZ)
   private sessionAbort: AbortController | null = null
   private readonly voice: VoiceController
 
@@ -428,6 +432,7 @@ export class NetWarsRoom {
     this.selfScore = 0
     this.selfAway = false
     this.activeWorld = null
+    this.interp.clear()
     this.broadcastHello()
     this.onUpdate?.()
   }
@@ -602,11 +607,72 @@ export class NetWarsRoom {
     this.ctrlCh = null
     this.peers.clear()
     this.busyUnreliable.clear()
+    this.interp.clear()
     this.selfScore = 0
     this.notice = null
     this.noticeCode = null
     this.mqttSignalingState = 'connecting'
     this.activeWorld = null
+  }
+
+  /** Advance the per-peer interpolation clocks once per rAF frame (using performance.now()). */
+  advancePeerInterpolation(nowMs: number): void {
+    this.interp.advance(nowMs)
+  }
+
+  /**
+   * Sync buffered/interpolated peer states into `world.peers` once per local simulation tick
+   * so hitboxes match the rendered ships and no mid-frame mutations occur.
+   */
+  syncInterpolatedPeersToWorld(world: MultiplayerWorldState): void {
+    for (const peer of this.peers.values()) {
+      if (!peer.compatible || peer.role !== 'player' || peer.slot < 0 || peer.slot > 3) continue
+      const sampled = this.interp.samplePeer(peer.peerId)
+      if (!sampled) continue
+      const hidden = peer.away || peer.silent
+      applyRemotePeerSnapshot(world, peer.peerId, peer.name, {
+        slot: peer.slot,
+        status: hidden ? 2 : sampled.status,
+        hasSat: hidden ? false : sampled.hasSat,
+        satExploding: hidden ? false : sampled.satExploding,
+        lifeId: sampled.lifeId,
+        score: sampled.score,
+        pos: sampled.pos,
+        vel: sampled.vel,
+        ori: sampled.oriT >= 0.5 ? sampled.oriB : sampled.oriA,
+        satKind: sampled.satKind,
+        satId: sampled.satId,
+        satPos: sampled.satPos,
+        shots: hidden ? [] : sampled.shots
+      })
+    }
+  }
+
+  /** Pure read-only 4-slot render poses sampled at the current frame's `renderStep`. */
+  samplePeerRenderStates(): (SampledPeerState | null)[] {
+    const out: (SampledPeerState | null)[] = [null, null, null, null]
+    for (const peer of this.peers.values()) {
+      if (!peer.compatible || peer.role !== 'player' || peer.slot < 0 || peer.slot > 3) continue
+      const sampled = this.interp.samplePeer(peer.peerId)
+      if (!sampled) continue
+      if (peer.away || peer.silent) {
+        out[peer.slot] = { ...sampled, status: 2, hasSat: false, satExploding: false, shots: [] }
+      } else {
+        out[peer.slot] = sampled
+      }
+    }
+    return out
+  }
+
+  /** Return current per-slot RTT (ms) for active remote players (null if unknown or self). */
+  getSlotRttMs(): (number | null)[] {
+    const out: (number | null)[] = [null, null, null, null]
+    for (const peer of this.peers.values()) {
+      if (peer.role === 'player' && peer.slot >= 0 && peer.slot <= 3) {
+        out[peer.slot] = peer.rttMs
+      }
+    }
+    return out
   }
 
   private broadcastHello(toPeerId?: string): void {
@@ -632,6 +698,7 @@ export class NetWarsRoom {
       role: 'lobby',
       slot: -1,
       away: false,
+      silent: false,
       compatible: true,
       incompatibleReason: null,
       rttMs: null,
@@ -651,6 +718,7 @@ export class NetWarsRoom {
     this.busyUnreliable.delete(peerId)
     this.slots?.releasePeer(peerId)
     this.voice.removePeer(peerId)
+    this.interp.removePeer(peerId)
 
     if (this.activeWorld) {
       if (peer && peer.slot >= 0 && peer.slot <= 3 && this.activeWorld.peers[peer.slot]?.peerId === peerId) {
@@ -672,6 +740,7 @@ export class NetWarsRoom {
     const peer = this.peers.get(from)
     if (!peer) return
     peer.lastHeardMs = performance.now()
+    peer.silent = false
 
     switch (msg.type) {
       case MSG_HELLO: {
@@ -699,7 +768,11 @@ export class NetWarsRoom {
         if (msg.role === 'player' && msg.slot >= 0 && msg.slot <= 3 && this.slots) {
           const res = this.slots.applyRemoteClaim(from, msg.slot, msg.claimSeq, peer.name)
           if (res.winnerPeerId === from) {
-            if (peer.slot !== msg.slot) peer.lastScore = 0
+            if (peer.slot !== msg.slot) {
+              peer.lastScore = 0
+              peer.lastStateStep = 0
+              this.interp.removePeer(from)
+            }
             peer.role = 'player'
             peer.slot = msg.slot
             this.slots.updateHolderName(from, peer.name)
@@ -707,6 +780,8 @@ export class NetWarsRoom {
             peer.role = 'lobby'
             peer.slot = -1
             peer.lastScore = 0
+            peer.lastStateStep = 0
+            this.interp.removePeer(from)
           }
           if (res.selfEvicted) {
             this.handleSelfEvicted(msg.slot, peer.name)
@@ -715,6 +790,8 @@ export class NetWarsRoom {
           peer.role = msg.role === 'spectator' ? 'spectator' : 'lobby'
           peer.slot = -1
           peer.lastScore = 0
+          peer.lastStateStep = 0
+          this.interp.removePeer(from)
           this.slots?.observeClock(msg.claimSeq)
           this.slots?.releasePeer(from)
         }
@@ -731,6 +808,7 @@ export class NetWarsRoom {
           peer.slot = msg.slot
           peer.lastStateStep = 0
           peer.lastScore = 0
+          this.interp.removePeer(from)
         }
         if (res.selfEvicted) {
           this.handleSelfEvicted(msg.slot, peer.name)
@@ -747,6 +825,7 @@ export class NetWarsRoom {
           peer.lastStateStep = 0
           peer.lastScore = 0
         }
+        this.interp.removePeer(from)
         if (this.activeWorld && this.activeWorld.peers[msg.slot]?.peerId === from) {
           this.activeWorld.peers[msg.slot] = null
         }
@@ -756,11 +835,6 @@ export class NetWarsRoom {
 
       case MSG_AWAY: {
         peer.away = msg.away
-        if (this.activeWorld && peer.slot >= 0 && this.activeWorld.peers[peer.slot]?.peerId === from) {
-          const rp = this.activeWorld.peers[peer.slot]!
-          rp.status = msg.away ? 2 : 0
-          if (msg.away) rp.satellite = null
-        }
         this.onUpdate?.()
         break
       }
@@ -801,6 +875,7 @@ export class NetWarsRoom {
     const peer = this.peers.get(from)
     if (!peer) return
     peer.lastHeardMs = performance.now()
+    peer.silent = false
 
     if (msg.type === MSG_PING) {
       this.stateCh?.send(encodePingPong(MSG_PONG, msg.seq, msg.sentMs), { to: from })
@@ -822,23 +897,7 @@ export class NetWarsRoom {
         this.onUpdate?.()
       }
 
-      if (this.activeWorld) {
-        applyRemotePeerSnapshot(this.activeWorld, from, peer.name, {
-          slot: msg.slot,
-          status: peer.away ? 2 : msg.status,
-          hasSat: msg.hasSat,
-          satExploding: msg.satExploding,
-          lifeId: msg.lifeId,
-          score: msg.score,
-          pos: msg.pos,
-          vel: msg.vel,
-          ori: msg.ori,
-          satKind: msg.satKind,
-          satId: msg.satId,
-          satPos: msg.satPos,
-          shots: msg.shots
-        })
-      }
+      this.interp.pushSnapshot(from, peer.name, msg, peer.lastHeardMs)
     }
   }
 
@@ -853,6 +912,7 @@ export class NetWarsRoom {
     this.selfSlot = -1
     this.selfScore = 0
     this.activeWorld = null
+    this.interp.clear()
     this.ctrlCh?.send(encodeSlotRelease(slot))
     this.noticeCode = null
     this.notice = `Slot ${slot + 1} was claimed first by ${winnerName}. Returned to lobby.`
@@ -869,16 +929,12 @@ export class NetWarsRoom {
     for (const peer of this.peers.values()) {
       this.stateCh.send(pingBytes, { to: peer.peerId })
       if (
-        this.activeWorld &&
         peer.role === 'player' &&
         peer.slot >= 0 &&
         !peer.away &&
         now - peer.lastHeardMs > LIVENESS_TIMEOUT_MS
       ) {
-        const rp = this.activeWorld.peers[peer.slot]
-        if (rp && rp.peerId === peer.peerId) {
-          rp.status = 2 // hide silent peer until heard again
-        }
+        peer.silent = true
       }
     }
   }

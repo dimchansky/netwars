@@ -12,6 +12,7 @@ import * as THREE from 'three'
 import type { ModelName } from '../assets/models'
 import { EGA_PALETTE, UI_COLORS_NORMAL } from '../assets/palette'
 import type { MultiplayerWorldState } from '../core/multiplayer'
+import type { SampledPeerState } from '../net/jitter'
 import type { AlienState, FlashKind, SinglePlayerWorldState, Vec3 } from '../core/types'
 import { nwOriToThreeQuaternion, nwPosToThree, WORLD_SCALE } from './coords'
 import {
@@ -22,7 +23,8 @@ import {
   canInterpolatePod,
   canInterpolateSatellite,
   interpolatePlayerCamera,
-  interpolateTransform
+  interpolateTransform,
+  slerpOrientationToQuaternion
 } from './interp'
 import { ModelCache, type GraphicsMode } from './meshes'
 
@@ -614,7 +616,8 @@ export class GameRenderer {
     prev: MultiplayerWorldState | null,
     curr: MultiplayerWorldState,
     alpha: number,
-    flash: FlashKind
+    flash: FlashKind,
+    peerRender?: readonly (SampledPeerState | null)[]
   ): void {
     if (this.contextLost) return
     this.titleGroup.visible = false
@@ -674,6 +677,8 @@ export class GameRenderer {
     for (let slot = 0; slot < 4; slot++) {
       const peer = curr.peers[slot]
       if (!peer || peer.peerId === curr.myPeerId) continue
+      const rawRp = peerRender?.[slot] ?? null
+      const rp = rawRp && rawRp.peerId === peer.peerId ? rawRp : null
       const prevPeer = prev?.peers[slot] ?? null
       const samePeerLife =
         prevPeer !== null &&
@@ -683,15 +688,20 @@ export class GameRenderer {
 
       if (peer.exploding) {
         addExplosion(peer.pos, peer.explosionAge, true)
-      } else if (peer.status === 0) {
+      } else if (peer.status === 0 && (!rp || rp.status === 0)) {
         // Note: status === -1 (cloaked) is intentionally NOT drawn (only radar/collision!)
-        const interp =
-          samePeerLife && prevPeer.status === 0
-            ? interpolateTransform(prevPeer.pos, prevPeer.ori, peer.pos, peer.ori, alpha)
-            : interpolateTransform(null, null, peer.pos, peer.ori, 1)
         const mesh = this.getPooledModel(`mp_ship:${slot}`, PLAYER_SHIP_MODELS[slot]!)
-        nwPosToThree(interp.pos, mesh.position)
-        mesh.quaternion.copy(interp.quat)
+        if (rp) {
+          nwPosToThree(rp.pos, mesh.position)
+          mesh.quaternion.copy(slerpOrientationToQuaternion(rp.oriA, rp.oriB, rp.oriT))
+        } else {
+          const interp =
+            samePeerLife && prevPeer.status === 0
+              ? interpolateTransform(prevPeer.pos, prevPeer.ori, peer.pos, peer.ori, alpha)
+              : interpolateTransform(null, null, peer.pos, peer.ori, 1)
+          nwPosToThree(interp.pos, mesh.position)
+          mesh.quaternion.copy(interp.quat)
+        }
         this.dynamicGroup.add(mesh)
       }
 
@@ -706,20 +716,27 @@ export class GameRenderer {
         if (ps.exploding) {
           addExplosion(ps.pos, ps.displayExponent, false)
         } else {
-          const interp = prevPs
-            ? interpolateTransform(prevPs.pos, prevPs.ori, ps.pos, ps.ori, alpha)
-            : interpolateTransform(null, null, ps.pos, ps.ori, 1)
+          const satPos =
+            rp && rp.hasSat && !rp.satExploding && rp.satId === ps.satId
+              ? rp.satPos
+              : prevPs
+                ? lerpPos(prevPs.pos, ps.pos)
+                : ps.pos
+          const satQuat = prevPs
+            ? slerpOrientationToQuaternion(prevPs.ori, ps.ori, alpha)
+            : nwOriToThreeQuaternion(ps.ori)
           const mesh = this.getPooledModel(
             `mp_psat:${slot}`,
             satelliteModelName(ps.kind, true)
           )
-          nwPosToThree(interp.pos, mesh.position)
-          mesh.quaternion.copy(interp.quat)
+          nwPosToThree(satPos, mesh.position)
+          mesh.quaternion.copy(satQuat)
           this.dynamicGroup.add(mesh)
         }
       }
 
-      for (const rs of peer.shots) {
+      const renderShots = rp ? rp.shots : peer.shots
+      for (const rs of renderShots) {
         if (rs.exploding) {
           const ring = this.remoteRingPool[remoteRingIdx++]
           if (!ring) continue
@@ -732,10 +749,13 @@ export class GameRenderer {
         } else {
           const disc = this.remoteShotPool[remoteShotIdx++]
           if (!disc) continue
-          const prevRs = prevPeer?.shots.find(
-            (x) => x.shotId === rs.shotId && !x.exploding && isNear(x.pos, rs.pos, 4096)
-          )
-          const pos = prevRs ? lerpPos(prevRs.pos, rs.pos) : rs.pos
+          let pos = rs.pos
+          if (!rp) {
+            const prevRs = prevPeer?.shots.find(
+              (x) => x.shotId === rs.shotId && !x.exploding && isNear(x.pos, rs.pos, 4096)
+            )
+            if (prevRs) pos = lerpPos(prevRs.pos, rs.pos)
+          }
           disc.material = rs.powered ? this.matShotYellow : this.matShotWhite
           nwPosToThree(pos, disc.position)
           disc.quaternion.copy(this.camera.quaternion)

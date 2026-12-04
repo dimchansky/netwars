@@ -208,6 +208,9 @@ export class GameLoop {
     const dtMs = Math.min(Math.max(0, now - this.lastTimestamp), STEP_MS * MAX_CATCHUP_STEPS)
     this.lastTimestamp = now
 
+    // Advance per-peer snapshot interpolation clock once per rAF frame using performance.now()
+    session.room.advancePeerInterpolation(performance.now())
+
     this.accumulator += dtMs
     let steps = 0
     while (this.accumulator >= STEP_MS && steps < MAX_CATCHUP_STEPS) {
@@ -215,6 +218,7 @@ export class GameLoop {
       steps += 1
 
       session.prevWorld = structuredClone(session.world)
+      session.room.syncInterpolatedPeersToWorld(session.world)
       const keys = session.menuOpen ? EMPTY_KEYS : this.readKeys()
       const steer = session.menuOpen ? DISABLED_STEER : this.readSteering()
       this.lastSteer = steer
@@ -242,7 +246,14 @@ export class GameLoop {
     this.touch.setDeathConfirmPrompt(canRespawn ? 'respawn' : 'none')
 
     const alpha = Math.max(0, Math.min(1, this.accumulator / STEP_MS))
-    this.renderer.renderMultiplayerWorld(session.prevWorld, session.world, alpha, session.lastFlash)
+    const peerRender = session.room.samplePeerRenderStates()
+    this.renderer.renderMultiplayerWorld(
+      session.prevWorld,
+      session.world,
+      alpha,
+      session.lastFlash,
+      peerRender
+    )
 
     const viewport = this.renderer.getViewportRect()
     const { insetLeft, insetRight } = this.computeHudInsets(viewport.width, viewport.height)
@@ -267,6 +278,7 @@ export class GameLoop {
       mouseX: steer.mouseX,
       mouseY: steer.mouseY,
       roomName: session.room.invite.room,
+      peerRttMs: session.room.getSlotRttMs(),
       voice,
       extraSpeakers,
       insetLeft,

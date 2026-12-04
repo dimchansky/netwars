@@ -43,6 +43,7 @@ export interface MpHudRenderOptions {
   mouseX: number
   mouseY: number
   roomName: string
+  peerRttMs?: readonly (number | null)[]
   voice?: VoiceSnapshot
   extraSpeakers?: readonly string[]
   insetLeft?: number
@@ -827,9 +828,11 @@ export class CockpitHud {
         const p = state.peers[slot]
         if (p) {
           const prefix = speakingSet?.has(p.peerId) ? '● ' : ''
+          const rtt = opts.peerRttMs?.[slot]
+          const rttTag = rtt !== null && rtt !== undefined ? ` [${rtt}ms]` : ''
           ctx.fillStyle = ega(MP_SLOT_RADAR_COLORS[slot] ?? 10)
           const suffix = p.status === 2 ? ' [AWAY]' : p.status === 1 ? ' [DEAD]' : ''
-          ctx.fillText(`${prefix}P${slot + 1} ${p.name}${suffix}: ${p.score}`, rightX, y)
+          ctx.fillText(`${prefix}P${slot + 1} ${p.name}${rttTag}${suffix}: ${p.score}`, rightX, y)
           y += fontSize * 1.25
         }
       }
