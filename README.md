@@ -18,36 +18,42 @@ Play single-player or cross-platform P2P dogfights (desktop + mobile in the same
   - Exact Q14 orientation math, 48-bit velocity integration, 4 alien classes (Pirates, Fighters, Guardians, Commanders / Mutants), 6 pods, homing missiles, power-up satellites, and Borland C++ 2.0 LCG RNG — verified against **1,005/1,005** golden oracle test cases.
   - Authentic **18.2065 Hz** simulation step with smooth **60–240 FPS** render interpolation across all ships, shots, and satellites.
   - Original 6-effect PC-speaker sound sequencer synthesized via Web Audio.
-- **Serverless P2P Multiplayer (`@dimchansky/meshpost`):**
-  - Up to **4 active players** + **28 spectators/lobby visitors** (`maxPeers: 32`) per room.
-  - Lamport-clock ship slot arbitration, compact binary WebRTC data channels (`nw-state` unreliable + `nw-ctrl` reliable), shooter-decides combat with reliable `HIT`/`SAT` deduplication, Cloak power-ups, and live scoreboard.
-  - Compact single-parameter `#c=...` encrypted invite links (with optional TURN credential broker support and legacy `#room=...` fallback) plus offline **Local Tabs** mode (`BroadcastChannel`) for instant local multi-tab testing.
+- **Serverless P2P Multiplayer (`@dimchansky/meshpost` 0.2.0):**
+  - Up to **4 active players** + **28 spectators/lobby visitors** (`maxPeers: 32`) per room with Trickle ICE enabled by default and actionable room error notices (`decrypt-failed`, `room-full`, `ice-failed`, `signaling-error`).
+  - Authentic 3D Multiplayer Lobby (4 live spinning ships + Spectate) and Name/Score entry screen, Lamport-clock ship slot arbitration, compact binary WebRTC data channels (`nw-state` unreliable + `nw-ctrl` reliable), shooter-decides combat with reliable `HIT`/`SAT` deduplication, Cloak power-ups, and live scoreboard.
+  - Explicit **Room Password** (`Show`/`Hide`), persisted last room/password/signaling settings in `localStorage`, **NEW RANDOM ROOM** generator, compact single-parameter `#c=...` encrypted invite links (with optional TURN broker config and legacy `#room=...` fallback), and offline **Local Tabs** mode (`BroadcastChannel`).
 - **Desktop & Mobile Cross-Play:**
-  - Widescreen and classic 4:3 framing modes, customizable keyboard bindings, and Pointer Lock Normal/Reversed mouse steering.
+  - Widescreen and classic 4:3 framing modes, customizable keyboard bindings with automatic conflict deduplication, dynamic `F1` Help screen reflecting current bindings/mouse mode, and Pointer Lock **Normal** (desktop default, with automatic keyboard fallback when unlocked) / **Reversed** mouse steering.
   - Mobile multi-touch virtual stick & action buttons (left/right handedness, sensitivity, deadzone), singularity-free gyroscope steering (with iOS Safari permission flow and calibration), dynamic HUD insets for notched phones, Screen Wake Lock, and optional Fullscreen.
 
 ---
 
 ## Controls
 
+On desktop browsers with Pointer Lock support, **Normal Mouse (Pointer Lock)** is enabled by default — click the viewport in flight to lock the pointer, or steer with `Arrow Keys` / `WASD` whenever Pointer Lock is inactive. Switch between **Normal Mouse**, **Reversed Mouse**, and **Keyboard Only**, or remap keys (with automatic conflict resolution) in **Settings → Controls**.
+
 | Action | Desktop (Keyboard / Mouse) | Mobile (Touch / Gyro) |
 | --- | --- | --- |
-| Steer Ship | `Arrow Keys` / `WASD` / Mouse (Pointer Lock) | Virtual Analog Stick / Gyroscope Tilt |
+| Steer Ship | Mouse (Pointer Lock, default on desktop) / `Arrow Keys` / `WASD` | Virtual Analog Stick / Gyroscope Tilt |
 | Accelerate / Decelerate | `Shift` (`E`) / `Ctrl` (`Q`) | `SPD +` / `SPD −` |
 | Fire Laser | `Space` / Left Click | `FIRE` |
 | Homing Missile (SP) / Cloak (MP) | `Enter` / `F` / Right Click | `MISSILE` / `CLOAK` |
 | Radar Zoom In / Out | `Numpad +` / `−` or `=` / `−` | `Z+` / `Z−` |
-| Pause / In-Flight Menu | `Esc` / `F2` / `P` | `MENU` |
+| Help / Current Controls | `F1` | `Press F1 for help` (menu bar) |
+| Exit / In-Flight Menu | `Esc` | `MENU` |
+| Pause (Single-Player only) | `F2` / `P` | `MENU` |
 | Respawn / Continue (when dead) | `Enter` | `TAP TO RESPAWN` / `TAP TO CONTINUE` |
 
 ---
 
 ## Multiplayer & TURN Broker Setup
 
-1. Click **MULTIPLAYER (P2P)** on the title screen.
-2. Choose **Internet (Public MQTT)** to play across networks or **Local Tabs (Same Browser)** for instant offline testing across tabs.
-3. Click **COPY INVITE LINK** and share the `#c=...` URL with friends — room name, E2E signaling password, and TURN broker settings (when configured) are packed into the single `#c=` fragment.
-4. *(Optional, recommended for mobile CGNAT)* Enter your **TURN Broker URL** and **TURN API Key** (Bearer token) in the Lobby or Settings. Both are saved locally in `localStorage` and expect a `POST` endpoint returning `{ "iceServers": [...] }` (matching the [`@dimchansky/meshpost` Cloudflare TURN worker](https://github.com/dimchansky/meshpost)).
+1. Select **Multi Player Mode** on the title screen.
+2. On the **Multiplayer Lobby** connect screen, review or edit **Pilot Callsign**, **Room Name**, and **Room Password** (`Show`/`Hide`, leave empty for an unencrypted room). Your room name, password, and signaling mode are auto-generated on first visit and remembered in `localStorage`; click **NEW RANDOM ROOM** anytime to generate a fresh room and password.
+3. Choose **Internet (Public MQTT)** to play across networks or **Local Tabs (Same Browser)** for instant offline testing across tabs, then click **JOIN ROOM** (opening a `#c=...` or `#room=...` invite link joins automatically).
+4. In the 3D Lobby, pick one of the **4 spinning ships** (`PLAYER 1..4`) — or click **Spectate** — then confirm your name on the live score screen and press **Enter** to launch.
+5. Click **Copy Invite Link** (in the Lobby or Name Entry top bar) to share a single `#c=...` URL containing the room name, E2E signaling password, and TURN broker settings (when configured).
+6. *(Optional, recommended for mobile CGNAT)* Enter your **TURN Broker URL** and **TURN API Key** (Bearer token) directly on the **Room Connect** screen or in **Settings → Network**. Both are saved locally in `localStorage` and expect a `POST` endpoint returning `{ "iceServers": [...] }` (matching the [`@dimchansky/meshpost` Cloudflare TURN worker](https://github.com/dimchansky/meshpost)).
 
 ---
 
