@@ -164,7 +164,8 @@ describe('TouchControls multi-touch lifecycle', () => {
       },
       onDeathConfirmTap: () => {},
       onGyroActivateTap: () => {},
-      onGyroCalibrateTap: () => {}
+      onGyroCalibrateTap: () => {},
+      onMicTap: () => {}
     })
     tc.setConfig({
       enabled: true,

@@ -22,6 +22,7 @@ import {
 } from '../core/multiplayer'
 import { computeRadarBlip } from '../core/radar'
 import type { SinglePlayerWorldState } from '../core/types'
+import type { VoiceSnapshot } from '../net/voice'
 import type { GraphicsMode } from '../render/meshes'
 
 export interface HudRenderOptions {
@@ -42,6 +43,8 @@ export interface MpHudRenderOptions {
   mouseX: number
   mouseY: number
   roomName: string
+  voice?: VoiceSnapshot
+  extraSpeakers?: readonly string[]
   insetLeft?: number
   insetRight?: number
   viewport: { x: number; y: number; width: number; height: number }
@@ -812,19 +815,62 @@ export class CockpitHud {
     }
 
     // Compact live player scoreboard
+    const speakingSet = opts.voice ? new Set(opts.voice.speakingPeerIds) : null
     ctx.font = `600 ${Math.max(11, Math.round(10.5 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
     for (let slot = 0; slot < 4; slot++) {
       if (!state.spectator && slot === state.mySlot) {
+        const prefix = opts.voice?.selfSpeaking ? '● ' : ''
         ctx.fillStyle = colHi
-        ctx.fillText(`P${slot + 1} ${state.name} (YOU): ${state.player.score}`, rightX, y)
+        ctx.fillText(`${prefix}P${slot + 1} ${state.name} (YOU): ${state.player.score}`, rightX, y)
         y += fontSize * 1.25
       } else {
         const p = state.peers[slot]
         if (p) {
+          const prefix = speakingSet?.has(p.peerId) ? '● ' : ''
           ctx.fillStyle = ega(MP_SLOT_RADAR_COLORS[slot] ?? 10)
           const suffix = p.status === 2 ? ' [AWAY]' : p.status === 1 ? ' [DEAD]' : ''
-          ctx.fillText(`P${slot + 1} ${p.name}${suffix}: ${p.score}`, rightX, y)
+          ctx.fillText(`${prefix}P${slot + 1} ${p.name}${suffix}: ${p.score}`, rightX, y)
           y += fontSize * 1.25
+        }
+      }
+    }
+
+    if (opts.voice) {
+      const v = opts.voice
+      let micLabel = 'MIC: OFF'
+      let micColor = ega(8)
+      if (v.micStatus === 'live') {
+        micLabel = v.selfSpeaking ? '● MIC: LIVE' : 'MIC: LIVE'
+        micColor = ega(10)
+      } else if (v.micStatus === 'muted') {
+        micLabel = 'MIC: MUTED'
+        micColor = ega(7)
+      } else if (v.micStatus === 'requesting') {
+        micLabel = 'MIC: ...'
+        micColor = ega(14)
+      } else if (v.micStatus === 'error') {
+        micLabel = 'MIC: ERR'
+        micColor = ega(12)
+      }
+      if (v.deafened) {
+        micLabel += ' · DEAF'
+      }
+      ctx.fillStyle = micColor
+      ctx.fillText(micLabel, rightX, y)
+      y += fontSize * 1.25
+
+      if (v.autoplayBlocked) {
+        ctx.fillStyle = ega(14)
+        ctx.fillText('CLICK TO ENABLE VOICE', rightX, y)
+        y += fontSize * 1.25
+      }
+
+      if (opts.extraSpeakers && opts.extraSpeakers.length > 0) {
+        ctx.fillStyle = ega(11)
+        const shown = opts.extraSpeakers.slice(0, 2)
+        for (const name of shown) {
+          ctx.fillText(`● ${name}`, rightX, y)
+          y += fontSize * 1.2
         }
       }
     }

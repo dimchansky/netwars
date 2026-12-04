@@ -2,7 +2,11 @@
  * Persisted user settings in localStorage (safe fallback if storage is unavailable).
  */
 
-import { DEFAULT_KEY_BINDINGS, type KeyBindings } from '../input/keyboard'
+import {
+  DEFAULT_KEY_BINDINGS,
+  DEFAULT_VOICE_KEY_CODES,
+  type KeyBindings
+} from '../input/keyboard'
 import type { KeyName } from '../core/types'
 import type { ControlMode } from '../input/mouse'
 import { isValidRoomName } from '../net/invite'
@@ -26,6 +30,9 @@ export interface UserSettings {
   graphicsMode: GraphicsMode
   framingMode: FramingMode
   keyBindings: KeyBindings
+  voiceKeyCodes: string[]
+  voiceVolume: number
+  voiceDeafened: boolean
   playerName: string
   turnBrokerUrl: string
   turnAccessKey: string
@@ -54,6 +61,9 @@ export function defaultSettings(): UserSettings {
     graphicsMode: 'polygons',
     framingMode: 'widescreen',
     keyBindings: structuredClone(DEFAULT_KEY_BINDINGS),
+    voiceKeyCodes: [...DEFAULT_VOICE_KEY_CODES],
+    voiceVolume: 1.0,
+    voiceDeafened: false,
     playerName: 'Pilot',
     turnBrokerUrl: '',
     turnAccessKey: '',
@@ -70,7 +80,12 @@ export function defaultSettings(): UserSettings {
   }
 }
 
-function sanitizeKeyBindings(raw: unknown, defaults: KeyBindings): KeyBindings {
+function sanitizeAllKeyBindings(
+  raw: unknown,
+  rawVoice: unknown,
+  defaults: KeyBindings,
+  defaultVoice: readonly string[]
+): { keyBindings: KeyBindings; voiceKeyCodes: string[] } {
   const src =
     raw !== null && typeof raw === 'object' && !Array.isArray(raw)
       ? (raw as Partial<Record<KeyName, unknown>>)
@@ -86,8 +101,11 @@ function sanitizeKeyBindings(raw: unknown, defaults: KeyBindings): KeyBindings {
       merged[action] = [...defaults[action]]
     }
   }
+  const mergedVoice = Array.isArray(rawVoice)
+    ? rawVoice.filter((c): c is string => typeof c === 'string' && c.length > 0)
+    : [...defaultVoice]
 
-  // Step 2: cross-action deduplication pass AFTER fallback
+  // Step 2: cross-action deduplication pass AFTER fallback (flight keys + voice toggle)
   const seen = new Set<string>()
   for (const action of Object.keys(defaults) as KeyName[]) {
     const unique: string[] = []
@@ -99,8 +117,15 @@ function sanitizeKeyBindings(raw: unknown, defaults: KeyBindings): KeyBindings {
     }
     merged[action] = unique
   }
+  const uniqueVoice: string[] = []
+  for (const code of mergedVoice) {
+    if (!seen.has(code)) {
+      seen.add(code)
+      uniqueVoice.push(code)
+    }
+  }
 
-  return merged
+  return { keyBindings: merged, voiceKeyCodes: uniqueVoice }
 }
 
 export function loadSettings(): UserSettings {
@@ -109,6 +134,12 @@ export function loadSettings(): UserSettings {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return defaults
     const parsed = JSON.parse(raw) as Partial<UserSettings>
+    const { keyBindings, voiceKeyCodes } = sanitizeAllKeyBindings(
+      parsed.keyBindings,
+      parsed.voiceKeyCodes,
+      defaults.keyBindings,
+      defaults.voiceKeyCodes
+    )
     return {
       controlMode:
         parsed.controlMode === 'keyboard' ||
@@ -127,7 +158,13 @@ export function loadSettings(): UserSettings {
           : defaults.soundVolume,
       graphicsMode: parsed.graphicsMode === 'lines' ? 'lines' : 'polygons',
       framingMode: parsed.framingMode === '4:3' ? '4:3' : 'widescreen',
-      keyBindings: sanitizeKeyBindings(parsed.keyBindings, defaults.keyBindings),
+      keyBindings,
+      voiceKeyCodes,
+      voiceVolume:
+        typeof parsed.voiceVolume === 'number' && Number.isFinite(parsed.voiceVolume)
+          ? Math.max(0, Math.min(1, parsed.voiceVolume))
+          : defaults.voiceVolume,
+      voiceDeafened: typeof parsed.voiceDeafened === 'boolean' ? parsed.voiceDeafened : false,
       playerName:
         typeof parsed.playerName === 'string' && parsed.playerName.trim().length > 0
           ? parsed.playerName.trim().slice(0, 16)

@@ -12,6 +12,9 @@
 import type { FrameKeyMap, KeyName } from '../core/types'
 
 export type KeyBindings = Record<KeyName, string[]>
+export type BindableAction = KeyName | 'voice'
+
+export const DEFAULT_VOICE_KEY_CODES: readonly string[] = ['KeyC']
 
 export const DEFAULT_KEY_BINDINGS: KeyBindings = {
   up: ['ArrowUp', 'KeyW'],
@@ -57,6 +60,50 @@ export function remapKeyBinding(
   return { bindings, clearedFrom }
 }
 
+export interface RemapAllResult {
+  keyBindings: KeyBindings
+  voiceKeyCodes: string[]
+  clearedFrom: { action: BindableAction; becameUnbound: boolean }[]
+}
+
+/**
+ * Assign `code` as the sole binding of `target` (any flight action or `'voice'`) and remove
+ * `code` from all other flight actions and `voiceKeyCodes` so no two actions share a key.
+ */
+export function remapAllBindings(
+  current: KeyBindings,
+  currentVoice: readonly string[],
+  target: BindableAction,
+  code: string
+): RemapAllResult {
+  const keyBindings = cloneBindings(current)
+  let voiceKeyCodes = [...currentVoice]
+  const clearedFrom: { action: BindableAction; becameUnbound: boolean }[] = []
+
+  for (const key of Object.keys(keyBindings) as KeyName[]) {
+    if (key === target) continue
+    const prev = keyBindings[key]
+    if (prev.includes(code)) {
+      const next = prev.filter((c) => c !== code)
+      keyBindings[key] = next
+      clearedFrom.push({ action: key, becameUnbound: next.length === 0 })
+    }
+  }
+
+  if (target !== 'voice' && voiceKeyCodes.includes(code)) {
+    voiceKeyCodes = voiceKeyCodes.filter((c) => c !== code)
+    clearedFrom.push({ action: 'voice', becameUnbound: voiceKeyCodes.length === 0 })
+  }
+
+  if (target === 'voice') {
+    voiceKeyCodes = [code]
+  } else {
+    keyBindings[target] = [code]
+  }
+
+  return { keyBindings, voiceKeyCodes, clearedFrom }
+}
+
 /** Actions that trigger once per physical keydown (not repeated every frame while held). */
 const EDGE_ACTIONS = new Set<KeyName>(['missile', 'zoom_in', 'zoom_out'])
 
@@ -99,13 +146,19 @@ const MENU_NAV_CODES = new Set([
 
 function isEditableTarget(target: EventTarget | null | undefined): boolean {
   if (!target || typeof target !== 'object') return false
-  const tag = (target as { tagName?: string }).tagName
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+  const el = target as { tagName?: string; isContentEditable?: boolean }
+  return (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT' ||
+    el.isContentEditable === true
+  )
 }
 
 export class KeyboardInput {
   private bindings: KeyBindings
   private codeToAction = new Map<string, KeyName>()
+  private voiceKeyCodes = new Set<string>(DEFAULT_VOICE_KEY_CODES)
   private readonly held = new Set<KeyName>()
   private readonly latched = new Set<KeyName>()
   private flightActive = false
@@ -117,6 +170,8 @@ export class KeyboardInput {
   onConfirmKey: (() => boolean) | null = null
   /** Return true if a menu screen consumed a navigation/shortcut key (only when !flightActive). */
   onMenuKey: ((code: string) => boolean) | null = null
+  /** Return true if the voice mic toggle key was handled (prevents default). */
+  onVoiceToggleKey: (() => boolean) | null = null
 
   private readonly handleKeyDown: (e: KeyboardEvent) => void
   private readonly handleKeyUp: (e: KeyboardEvent) => void
@@ -165,6 +220,10 @@ export class KeyboardInput {
     return cloneBindings(this.bindings)
   }
 
+  setVoiceKeyCodes(codes: readonly string[]): void {
+    this.voiceKeyCodes = new Set(codes)
+  }
+
   /** Directly process a keydown event (exported for unit testing without DOM). */
   onKeyDown(e: KeyEventLike): void {
     if (e.code === 'Escape') {
@@ -207,6 +266,20 @@ export class KeyboardInput {
       MENU_NAV_CODES.has(e.code)
     ) {
       if (this.onMenuKey?.(e.code)) {
+        e.preventDefault()
+        return
+      }
+    }
+
+    if (
+      !e.repeat &&
+      !isEditableTarget(e.target) &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      this.voiceKeyCodes.has(e.code)
+    ) {
+      if (this.onVoiceToggleKey?.()) {
         e.preventDefault()
         return
       }

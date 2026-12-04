@@ -10,6 +10,7 @@ import { isFullscreen, isFullscreenSupported, toggleFullscreen } from '../app/mo
 import type { TouchHandedness } from '../app/settings'
 import type { MouseSteeringInput } from '../core/player'
 import type { FrameKeyMap, KeyLatch, KeyName } from '../core/types'
+import type { MicStatus } from '../net/voice'
 import type { GyroPermissionState } from './gyro'
 import {
   MOUSE_BOX_MAX_X,
@@ -93,6 +94,7 @@ export interface TouchControlsCallbacks {
   onDeathConfirmTap(): void
   onGyroActivateTap(): void
   onGyroCalibrateTap(): void
+  onMicTap(): void
 }
 
 const EDGE_TRIGGERED_TOUCH_KEYS = new Set<KeyName>(['missile', 'zoom_in', 'zoom_out'])
@@ -106,6 +108,7 @@ export class TouchControls {
   private readonly fireBtn: HTMLButtonElement
   private readonly missileBtn: HTMLButtonElement
   private readonly gyroBtn: HTMLButtonElement
+  private readonly micBtn: HTMLButtonElement
   private readonly fsBtn: HTMLButtonElement | null
   private readonly deathPromptBtn: HTMLButtonElement
 
@@ -113,6 +116,7 @@ export class TouchControls {
   private flightActive = false
   private isMultiplayer = false
   private isSpectator = false
+  private micStatus: MicStatus = 'off'
   private sensitivity = 1.0
   private deadzone = 0.12
   private gyroEnabled = false
@@ -181,6 +185,12 @@ export class TouchControls {
     })
     this.gyroBtn.style.display = 'none'
     topBar.appendChild(this.gyroBtn)
+
+    this.micBtn = this.makeSimpleButton('MIC', 'nw-touch-pill', 'touch-mic-btn', () => {
+      this.callbacks.onMicTap()
+    })
+    this.micBtn.style.display = 'none'
+    topBar.appendChild(this.micBtn)
     this.root.appendChild(topBar)
 
     // Left/Right Stick Zone
@@ -273,6 +283,11 @@ export class TouchControls {
       this.setDeathConfirmPrompt('none')
     }
     this.syncDom()
+  }
+
+  setVoiceState(status: MicStatus): void {
+    this.micStatus = status
+    this.syncMicButton()
   }
 
   /**
@@ -379,6 +394,28 @@ export class TouchControls {
         this.gyroPermission === 'needs_gesture' ? 'ACTIVATE GYRO' : 'CAL GYRO'
     } else {
       this.gyroBtn.style.display = 'none'
+    }
+    this.syncMicButton()
+  }
+
+  private syncMicButton(): void {
+    if (!this.isMultiplayer) {
+      this.micBtn.style.display = 'none'
+      return
+    }
+    this.micBtn.style.display = 'inline-block'
+    if (this.micStatus === 'live') {
+      this.micBtn.textContent = 'LIVE'
+      this.micBtn.className = 'nw-touch-pill nw-touch-pill-hi'
+    } else if (this.micStatus === 'muted') {
+      this.micBtn.textContent = 'MUTE'
+      this.micBtn.className = 'nw-touch-pill'
+    } else if (this.micStatus === 'requesting') {
+      this.micBtn.textContent = 'MIC...'
+      this.micBtn.className = 'nw-touch-pill'
+    } else {
+      this.micBtn.textContent = 'MIC'
+      this.micBtn.className = 'nw-touch-pill'
     }
   }
 

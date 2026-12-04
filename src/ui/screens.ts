@@ -23,15 +23,19 @@ import {
 } from '../app/mobile'
 import { defaultSettings, type UserSettings } from '../app/settings'
 import type { ModelName } from '../assets/models'
-import type { KeyName } from '../core/types'
 import type { GyroPermissionState } from '../input/gyro'
-import { PAUSE_CODES, remapKeyBinding } from '../input/keyboard'
+import {
+  PAUSE_CODES,
+  remapAllBindings,
+  type BindableAction
+} from '../input/keyboard'
 import {
   canEncryptOverMqtt,
   generateRoomName,
   generateRoomPassword
 } from '../net/invite'
 import type { RoomUiSnapshot } from '../net/room'
+import type { MicStatus } from '../net/voice'
 import type { MenuModelSlot } from '../render/renderer'
 
 /** Format KeyboardEvent.code strings into concise retro key labels (side-aware for Shift/Ctrl). */
@@ -109,12 +113,14 @@ export interface UiCallbacks {
   onMpEnterFlight(): void
   onMpResumeFlight(): void
   onMpReturnToLobby(): void
+  onMpToggleMic(): void
+  onMpUnlockVoice(): void
   // Mobile / Gyroscope callbacks
   onRequestGyroPermission(): void
   getGyroPermissionState(): GyroPermissionState
 }
 
-const KEY_LABELS: Record<KeyName, string> = {
+const ACTION_LABELS: Record<BindableAction, string> = {
   up: 'Pitch Up',
   down: 'Pitch Down',
   left: 'Yaw Left',
@@ -124,7 +130,18 @@ const KEY_LABELS: Record<KeyName, string> = {
   fire: 'Fire Laser',
   missile: 'Launch Missile / Cloak',
   zoom_in: 'Radar Zoom In',
-  zoom_out: 'Radar Zoom Out'
+  zoom_out: 'Radar Zoom Out',
+  voice: 'Toggle Microphone'
+}
+
+const BINDABLE_ACTIONS = Object.keys(ACTION_LABELS) as BindableAction[]
+
+function formatMicLabel(status: MicStatus, upper = false): string {
+  const prefix = upper ? 'MIC' : 'Mic'
+  if (status === 'live') return `${prefix}: LIVE`
+  if (status === 'muted') return `${prefix}: MUTED`
+  if (status === 'requesting') return `${prefix}: ...`
+  return `${prefix}: OFF`
 }
 
 export class GameUi {
@@ -143,12 +160,17 @@ export class GameUi {
   private mpScoreValEls: HTMLElement[] = []
   private mpNameInputEl: HTMLInputElement | null = null
   private mpNameNoticeEl: HTMLDivElement | null = null
+  private mpNoticeEl: HTMLDivElement | null = null
+  private mpMicBtnEl: HTMLButtonElement | null = null
+  private mpMicBtnUpper = false
+  private mpVoiceUnlockBtnEl: HTMLButtonElement | null = null
+  private mpPeerVoiceEls = new Map<string, HTMLElement>()
   private mpClaimPromptBtn: HTMLButtonElement | null = null
   private modal: ModalView = 'none'
   private settingsTab: SettingsTab = 'general'
   private settingsScrollTop = 0
   private flushPendingInputs: (() => void) | null = null
-  private listeningKey: KeyName | null = null
+  private listeningKey: BindableAction | null = null
   private remapNotice: string | null = null
   private pointerLockBanner = false
   private contextLostBanner = false
@@ -186,16 +208,18 @@ export class GameUi {
         return
       }
       const settings = structuredClone(this.getSettings())
-      const { bindings, clearedFrom } = remapKeyBinding(
+      const { keyBindings, voiceKeyCodes, clearedFrom } = remapAllBindings(
         settings.keyBindings,
+        settings.voiceKeyCodes,
         this.listeningKey,
         e.code
       )
-      settings.keyBindings = bindings
+      settings.keyBindings = keyBindings
+      settings.voiceKeyCodes = voiceKeyCodes
       if (clearedFrom.length > 0) {
         const keyLabel = formatKeyCodes([e.code])
         const parts = clearedFrom.map(
-          (c) => `${KEY_LABELS[c.action]}${c.becameUnbound ? ' (now Unbound)' : ''}`
+          (c) => `${ACTION_LABELS[c.action]}${c.becameUnbound ? ' (now Unbound)' : ''}`
         )
         this.remapNotice = `${keyLabel} moved from ${parts.join(', ')}`
       } else {
@@ -319,8 +343,49 @@ export class GameUi {
       valEl.textContent = String(snap.slotScores[i] ?? 0)
     }
     if (this.mpNameNoticeEl) {
-      this.mpNameNoticeEl.textContent = snap.notice ?? ''
-      this.mpNameNoticeEl.style.display = snap.notice ? 'block' : 'none'
+      const msg = snap.notice || snap.voice.micError || ''
+      this.mpNameNoticeEl.textContent = msg
+      this.mpNameNoticeEl.style.display = msg ? 'block' : 'none'
+    }
+    this.updateMpVoiceUi(snap)
+  }
+
+  /**
+   * Patch multiplayer voice controls, notices, and peer speaking badges in-place across
+   * Lobby, Name Entry, and Flight Menu so 180 ms speaking updates never rebuild DOM nodes.
+   */
+  updateMpVoiceUi(snap: RoomUiSnapshot): void {
+    const v = snap.voice
+    if (this.mpMicBtnEl) {
+      this.mpMicBtnEl.textContent = formatMicLabel(v.micStatus, this.mpMicBtnUpper)
+      this.mpMicBtnEl.classList.toggle('active', v.micStatus === 'live')
+      this.mpMicBtnEl.classList.toggle('nw-btn-hi', this.mpMicBtnUpper && v.micStatus === 'live')
+      this.mpMicBtnEl.disabled = v.micStatus === 'requesting'
+    }
+    if (this.mpVoiceUnlockBtnEl) {
+      this.mpVoiceUnlockBtnEl.style.display = v.autoplayBlocked ? 'inline-block' : 'none'
+    }
+    const noticeMsg = snap.notice || v.micError || ''
+    if (this.mpNoticeEl) {
+      this.mpNoticeEl.textContent = noticeMsg
+      this.mpNoticeEl.style.display = noticeMsg ? 'block' : 'none'
+    }
+    if (this.mpNameNoticeEl) {
+      this.mpNameNoticeEl.textContent = noticeMsg
+      this.mpNameNoticeEl.style.display = noticeMsg ? 'block' : 'none'
+    }
+    if (this.mpPeerVoiceEls.size > 0) {
+      const speakingSet = new Set(v.speakingPeerIds)
+      const remoteSet = new Set(v.remotePeerIds)
+      for (const [peerId, badge] of this.mpPeerVoiceEls.entries()) {
+        if (speakingSet.has(peerId)) {
+          badge.textContent = ' ● SPEAKING'
+        } else if (remoteSet.has(peerId)) {
+          badge.textContent = ' 🎤'
+        } else {
+          badge.textContent = ''
+        }
+      }
     }
   }
 
@@ -526,6 +591,11 @@ export class GameUi {
     this.mpScoreValEls = []
     this.mpNameInputEl = null
     this.mpNameNoticeEl = null
+    this.mpNoticeEl = null
+    this.mpMicBtnEl = null
+    this.mpMicBtnUpper = false
+    this.mpVoiceUnlockBtnEl = null
+    this.mpPeerVoiceEls.clear()
     this.mpClaimPromptBtn = null
 
     if (this.modal === 'settings') {
@@ -1035,6 +1105,16 @@ export class GameUi {
     )
     if (snap.selfRole === 'spectator') specBtn.classList.add('active')
     left.appendChild(specBtn)
+    const micBtn = this.makeUtilityButton(
+      formatMicLabel(snap.voice.micStatus),
+      () => this.callbacks.onMpToggleMic(),
+      'mp-mic-btn'
+    )
+    if (snap.voice.micStatus === 'live') micBtn.classList.add('active')
+    micBtn.disabled = snap.voice.micStatus === 'requesting'
+    this.mpMicBtnEl = micBtn
+    this.mpMicBtnUpper = false
+    left.appendChild(micBtn)
     left.appendChild(this.makeUtilityButton('Settings', () => this.openModal('settings')))
 
     const right = el('div', 'nw-topbar-right')
@@ -1075,7 +1155,23 @@ export class GameUi {
     }
     statusWrap.appendChild(badges)
     if (mp.error) statusWrap.appendChild(el('div', 'nw-notice', mp.error))
-    if (snap.notice) statusWrap.appendChild(el('div', 'nw-notice', snap.notice))
+    const noticeMsg = snap.notice || snap.voice.micError || ''
+    const noticeEl = el('div', 'nw-notice', noticeMsg)
+    noticeEl.style.display = noticeMsg ? 'block' : 'none'
+    this.mpNoticeEl = noticeEl
+    statusWrap.appendChild(noticeEl)
+
+    const unlockBtn = el(
+      'button',
+      'nw-btn nw-btn-hi',
+      'Click to enable incoming voice audio'
+    ) as HTMLButtonElement
+    unlockBtn.type = 'button'
+    unlockBtn.dataset.testid = 'mp-voice-unlock-btn'
+    unlockBtn.style.display = snap.voice.autoplayBlocked ? 'inline-block' : 'none'
+    unlockBtn.addEventListener('click', () => this.callbacks.onMpUnlockVoice())
+    this.mpVoiceUnlockBtnEl = unlockBtn
+    statusWrap.appendChild(unlockBtn)
     screen.appendChild(statusWrap)
 
     // 4 Live Spinning 3D Ships (PLAYER 1..4)
@@ -1181,26 +1277,40 @@ export class GameUi {
           el('div', 'nw-hint', 'No other pilots in this room yet. Share the invite link!')
         )
       } else {
+        const speakingSet = new Set(snap.voice.speakingPeerIds)
+        const remoteSet = new Set(snap.voice.remotePeerIds)
         const table = el('table', 'nw-stats nw-mp-peers-table')
-        table.innerHTML = `
-          <thead><tr><th>Pilot</th><th>Role</th><th>Route / RTT</th></tr></thead>
-          <tbody>
-            ${snap.peers
-              .map((p) => {
-                const roleLabel = !p.compatible
-                  ? `Incompatible (${escapeHtml(p.incompatibleReason ?? 'mismatch')})`
-                  : p.role === 'player'
-                    ? `Ship ${p.slot + 1}${p.away ? ' (Away)' : ''}`
-                    : p.role === 'spectator'
-                      ? 'Spectator'
-                      : 'Lobby'
-                const rttLabel = p.rttMs !== null ? `${p.rttMs} ms` : '…'
-                const routeLabel = p.route === 'relay' ? 'Relay' : p.route === 'direct' ? 'Direct' : '—'
-                return `<tr><td>${escapeHtml(p.name)}</td><td>${roleLabel}</td><td>${routeLabel} · ${rttLabel}</td></tr>`
-              })
-              .join('')}
-          </tbody>
-        `
+        const thead = document.createElement('thead')
+        thead.innerHTML = '<tr><th>Pilot</th><th>Role</th><th>Route / RTT</th></tr>'
+        table.appendChild(thead)
+        const tbody = document.createElement('tbody')
+        for (const p of snap.peers) {
+          const roleLabel = !p.compatible
+            ? `Incompatible (${p.incompatibleReason ?? 'mismatch'})`
+            : p.role === 'player'
+              ? `Ship ${p.slot + 1}${p.away ? ' (Away)' : ''}`
+              : p.role === 'spectator'
+                ? 'Spectator'
+                : 'Lobby'
+          const rttLabel = p.rttMs !== null ? `${p.rttMs} ms` : '…'
+          const routeLabel = p.route === 'relay' ? 'Relay' : p.route === 'direct' ? 'Direct' : '—'
+          const tr = document.createElement('tr')
+          const tdName = document.createElement('td')
+          tdName.appendChild(document.createTextNode(p.name))
+          const voiceSpan = el(
+            'span',
+            'nw-peer-voice',
+            speakingSet.has(p.peerId) ? ' ● SPEAKING' : remoteSet.has(p.peerId) ? ' 🎤' : ''
+          )
+          voiceSpan.dataset.voicePeer = p.peerId
+          this.mpPeerVoiceEls.set(p.peerId, voiceSpan)
+          tdName.appendChild(voiceSpan)
+          tr.appendChild(tdName)
+          tr.appendChild(el('td', '', roleLabel))
+          tr.appendChild(el('td', '', `${routeLabel} · ${rttLabel}`))
+          tbody.appendChild(tr)
+        }
+        table.appendChild(tbody)
         peersBar.appendChild(table)
       }
     }
@@ -1247,6 +1357,16 @@ export class GameUi {
       )
     )
     const right = el('div', 'nw-topbar-right')
+    const micBtn = this.makeUtilityButton(
+      formatMicLabel(snap.voice.micStatus),
+      () => this.callbacks.onMpToggleMic(),
+      'mp-mic-btn'
+    )
+    if (snap.voice.micStatus === 'live') micBtn.classList.add('active')
+    micBtn.disabled = snap.voice.micStatus === 'requesting'
+    this.mpMicBtnEl = micBtn
+    this.mpMicBtnUpper = false
+    right.appendChild(micBtn)
     right.appendChild(this.makeCopyInviteButton(mp.inviteUrl))
     right.appendChild(this.makeUtilityButton('Settings', () => this.openModal('settings')))
     right.appendChild(
@@ -1299,11 +1419,24 @@ export class GameUi {
     }
     form.appendChild(scoreTable)
 
-    const noticeEl = el('div', 'nw-notice', snap.notice ?? '')
+    const noticeMsg = snap.notice || snap.voice.micError || ''
+    const noticeEl = el('div', 'nw-notice', noticeMsg)
     noticeEl.dataset.testid = 'mp-name-notice'
-    noticeEl.style.display = snap.notice ? 'block' : 'none'
+    noticeEl.style.display = noticeMsg ? 'block' : 'none'
     this.mpNameNoticeEl = noticeEl
     form.appendChild(noticeEl)
+
+    const unlockBtn = el(
+      'button',
+      'nw-btn nw-btn-hi',
+      'Click to enable incoming voice audio'
+    ) as HTMLButtonElement
+    unlockBtn.type = 'button'
+    unlockBtn.dataset.testid = 'mp-voice-unlock-btn'
+    unlockBtn.style.display = snap.voice.autoplayBlocked ? 'inline-block' : 'none'
+    unlockBtn.addEventListener('click', () => this.callbacks.onMpUnlockVoice())
+    this.mpVoiceUnlockBtnEl = unlockBtn
+    form.appendChild(unlockBtn)
 
     const startPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to start') as HTMLButtonElement
     startPrompt.type = 'submit'
@@ -1321,20 +1454,54 @@ export class GameUi {
   }
 
   private renderMultiplayerFlightMenu(mp: MultiplayerUiState): void {
+    const snap = mp.snapshot
     const card = el('div', 'nw-card')
     card.appendChild(el('h2', 'nw-heading', 'MULTIPLAYER MENU'))
     card.appendChild(
       el(
         'p',
         'nw-subtitle',
-        `ROOM: ${mp.snapshot?.roomName ?? ''} · LIVE SIMULATION CONTINUES`
+        `ROOM: ${snap?.roomName ?? ''} · LIVE SIMULATION CONTINUES`
       )
     )
+
+    const noticeMsg = snap ? snap.notice || snap.voice.micError || '' : ''
+    const noticeEl = el('div', 'nw-notice', noticeMsg)
+    noticeEl.style.display = noticeMsg ? 'block' : 'none'
+    this.mpNoticeEl = noticeEl
+    card.appendChild(noticeEl)
+
+    const unlockBtn = el(
+      'button',
+      'nw-btn nw-btn-hi',
+      'Click to enable incoming voice audio'
+    ) as HTMLButtonElement
+    unlockBtn.type = 'button'
+    unlockBtn.dataset.testid = 'mp-voice-unlock-btn'
+    unlockBtn.style.display = snap?.voice.autoplayBlocked ? 'inline-block' : 'none'
+    unlockBtn.addEventListener('click', () => this.callbacks.onMpUnlockVoice())
+    this.mpVoiceUnlockBtnEl = unlockBtn
+    card.appendChild(unlockBtn)
 
     const actions = el('div', 'nw-actions')
     const resumeBtn = el('button', 'nw-btn nw-btn-hi', 'RESUME FLIGHT')
     resumeBtn.addEventListener('click', () => this.callbacks.onMpResumeFlight())
     actions.appendChild(resumeBtn)
+
+    if (snap) {
+      const micBtn = el(
+        'button',
+        `nw-btn${snap.voice.micStatus === 'live' ? ' nw-btn-hi active' : ''}`,
+        formatMicLabel(snap.voice.micStatus, true)
+      ) as HTMLButtonElement
+      micBtn.type = 'button'
+      micBtn.dataset.testid = 'mp-mic-btn'
+      micBtn.disabled = snap.voice.micStatus === 'requesting'
+      micBtn.addEventListener('click', () => this.callbacks.onMpToggleMic())
+      this.mpMicBtnEl = micBtn
+      this.mpMicBtnUpper = true
+      actions.appendChild(micBtn)
+    }
 
     const settingsBtn = el('button', 'nw-btn', 'SETTINGS')
     settingsBtn.addEventListener('click', () => this.openModal('settings'))
@@ -1609,6 +1776,11 @@ export class GameUi {
           ? 'Activate Cloaking Device (Multi-player)'
           : 'Fire Missile (Single-player) / Cloak (Multi-player)'
       },
+      {
+        id: 'voice',
+        tokens: [keyTok(s.voiceKeyCodes)],
+        action: 'Toggle Microphone (Multi-player)'
+      },
       { id: 'esc', tokens: [litTok('ESC')], action: 'Exit / Menu' },
       { id: 'pause', tokens: [litTok('F2 / P')], action: 'Pause game (Single-player only)' }
     ]
@@ -1800,6 +1972,20 @@ export class GameUi {
       body.appendChild(
         rangeField('Volume', s.soundVolume, 0, 1, 0.05, (v) => update({ soundVolume: v }))
       )
+      body.appendChild(
+        selectField(
+          'Incoming Voice',
+          s.voiceDeafened ? 'muted' : 'on',
+          [
+            ['on', 'Enabled'],
+            ['muted', 'Muted (Deafen)']
+          ],
+          (v) => update({ voiceDeafened: v === 'muted' })
+        )
+      )
+      body.appendChild(
+        rangeField('Voice Volume', s.voiceVolume, 0, 1, 0.05, (v) => update({ voiceVolume: v }))
+      )
     } else if (this.settingsTab === 'controls') {
       const steerField = selectField(
         'Steering Control',
@@ -1830,11 +2016,11 @@ export class GameUi {
       }
 
       const keyGrid = el('div', 'nw-keybind-grid')
-      for (const action of Object.keys(KEY_LABELS) as KeyName[]) {
+      for (const action of BINDABLE_ACTIONS) {
         const item = el('div', 'nw-keybind-item')
-        item.appendChild(el('span', 'nw-keybind-label', KEY_LABELS[action]))
+        item.appendChild(el('span', 'nw-keybind-label', ACTION_LABELS[action]))
         const isListening = this.listeningKey === action
-        const codes = s.keyBindings[action]
+        const codes = action === 'voice' ? s.voiceKeyCodes : s.keyBindings[action]
         const isUnbound = !isListening && codes.length === 0
         const btn = el(
           'button',
@@ -2088,21 +2274,4 @@ function textField(
   inp.addEventListener('change', () => onChange(inp.value))
   row.appendChild(inp)
   return row
-}
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (ch) => {
-    switch (ch) {
-      case '&':
-        return '&amp;'
-      case '<':
-        return '&lt;'
-      case '>':
-        return '&gt;'
-      case '"':
-        return '&quot;'
-      default:
-        return '&#39;'
-    }
-  })
 }

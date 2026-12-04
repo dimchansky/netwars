@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { DEFAULT_KEY_BINDINGS, KeyboardInput, remapKeyBinding } from '../../src/input/keyboard'
+import {
+  DEFAULT_KEY_BINDINGS,
+  DEFAULT_VOICE_KEY_CODES,
+  KeyboardInput,
+  remapAllBindings,
+  remapKeyBinding
+} from '../../src/input/keyboard'
 
 describe('KeyboardInput latch semantics & safety', () => {
   it('captures held vs tapped latches and consumes taps once', () => {
@@ -110,5 +116,54 @@ describe('KeyboardInput latch semantics & safety', () => {
     const r3 = remapKeyBinding(DEFAULT_KEY_BINDINGS, 'fire', 'Space')
     expect(r3.bindings.fire).toEqual(['Space'])
     expect(r3.clearedFrom).toEqual([])
+  })
+
+  it('deduplicates flight bindings and voiceKeyCodes in remapAllBindings() and routes voice toggle without double-firing menu keys', () => {
+    // Reassigning Space from fire -> voice leaves fire unbound
+    const r1 = remapAllBindings(DEFAULT_KEY_BINDINGS, DEFAULT_VOICE_KEY_CODES, 'voice', 'Space')
+    expect(r1.voiceKeyCodes).toEqual(['Space'])
+    expect(r1.keyBindings.fire).toEqual([])
+    expect(r1.clearedFrom).toEqual([{ action: 'fire', becameUnbound: true }])
+
+    // Reassigning KeyC from voice -> fire leaves voice unbound
+    const r2 = remapAllBindings(DEFAULT_KEY_BINDINGS, DEFAULT_VOICE_KEY_CODES, 'fire', 'KeyC')
+    expect(r2.keyBindings.fire).toEqual(['KeyC'])
+    expect(r2.voiceKeyCodes).toEqual([])
+    expect(r2.clearedFrom).toEqual([{ action: 'voice', becameUnbound: true }])
+
+    // KeyboardInput routes voice toggle cleanly and never double-fires with consumed menu keys
+    const kbd = new KeyboardInput()
+    let menuHits = 0
+    let voiceHits = 0
+    kbd.setFlightActive(false)
+    kbd.setVoiceKeyCodes(['KeyC', 'KeyA'])
+    kbd.onMenuKey = (code) => {
+      if (code === 'KeyA') {
+        menuHits += 1
+        return true
+      }
+      return false
+    }
+    kbd.onVoiceToggleKey = () => {
+      voiceHits += 1
+      return true
+    }
+
+    const p1 = vi.fn()
+    kbd.onKeyDown({ code: 'KeyA', preventDefault: p1 })
+    expect(menuHits).toBe(1)
+    expect(voiceHits).toBe(0)
+    expect(p1).toHaveBeenCalledTimes(1)
+
+    const p2 = vi.fn()
+    kbd.onKeyDown({ code: 'KeyC', preventDefault: p2 })
+    expect(voiceHits).toBe(1)
+    expect(p2).toHaveBeenCalledTimes(1)
+
+    // Ignored when typing in an input
+    const p3 = vi.fn()
+    kbd.onKeyDown({ code: 'KeyC', target: { tagName: 'INPUT' } as unknown as EventTarget, preventDefault: p3 })
+    expect(voiceHits).toBe(1)
+    expect(p3).not.toHaveBeenCalled()
   })
 })

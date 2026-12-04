@@ -381,6 +381,7 @@ test.describe('Mobile UX & Touch Controls', () => {
     await passInput.fill('secret-123')
     await page.getByTestId('mp-join-btn').click()
     await expect(page.getByText('ROOM: custom-lobby-42')).toBeVisible({ timeout: 5_000 })
+    await expect(page.getByTestId('mp-mic-btn')).toHaveText('Mic: OFF')
 
     await page.getByTestId('mp-leave-btn').click()
     await page.getByTestId('btn-multiplayer').click()
@@ -391,6 +392,7 @@ test.describe('Mobile UX & Touch Controls', () => {
     await page.getByTestId('mp-password-input').fill('')
     await page.getByTestId('mp-join-btn').click()
     await expect(page.getByText('ROOM: custom-lobby-42')).toBeVisible({ timeout: 5_000 })
+    await expect(page.getByTestId('mp-mic-btn')).toHaveText('Mic: OFF')
     await page.getByTestId('mp-leave-btn').click()
     await page.getByTestId('btn-multiplayer').click()
     await expect(page.getByTestId('mp-room-input')).toHaveValue('custom-lobby-42')
@@ -435,6 +437,7 @@ test.describe('Mobile UX & Touch Controls', () => {
     await expect(page.getByTestId('help-row-fire')).toContainText('LEFT CLICK')
     await expect(page.getByTestId('help-row-fire').locator('.nw-help-unbound')).toHaveText('UNBOUND')
     await expect(page.getByTestId('help-row-missile')).toContainText('RIGHT CLICK')
+    await expect(page.getByTestId('help-row-voice')).toContainText('C')
     await page.keyboard.press('Escape')
 
     // 3. Switch to keyboard mode -> Keyboard Controls + NO mouse hints

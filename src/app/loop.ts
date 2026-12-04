@@ -247,12 +247,28 @@ export class GameLoop {
     const viewport = this.renderer.getViewportRect()
     const { insetLeft, insetRight } = this.computeHudInsets(viewport.width, viewport.height)
     const steer = session.menuOpen ? DISABLED_STEER : this.lastSteer
+    const voice = session.room.getVoiceSnapshot()
+    const extraSpeakers: string[] = []
+    if (voice.speakingPeerIds.length > 0) {
+      const slotPeerIds = new Set<string>()
+      for (const p of session.world.peers) {
+        if (p) slotPeerIds.add(p.peerId)
+      }
+      const snap = session.room.getUiSnapshot()
+      for (const peerId of voice.speakingPeerIds) {
+        if (slotPeerIds.has(peerId)) continue
+        const peer = snap.peers.find((p) => p.peerId === peerId)
+        extraSpeakers.push(peer?.name || peerId.slice(0, 6))
+      }
+    }
     this.hud.renderMultiplayer(session.world, {
       graphicsMode: settings.graphicsMode,
       mouseEnabled: steer.enabled,
       mouseX: steer.mouseX,
       mouseY: steer.mouseY,
       roomName: session.room.invite.room,
+      voice,
+      extraSpeakers,
       insetLeft,
       insetRight,
       viewport

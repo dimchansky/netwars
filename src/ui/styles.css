@@ -447,7 +447,9 @@ body,
   top: max(10px, env(safe-area-inset-top));
   left: max(10px, env(safe-area-inset-left));
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  max-width: calc(50vw - 12px);
+  gap: 6px;
   pointer-events: none;
 }
 

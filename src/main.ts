@@ -58,8 +58,20 @@ const touch = new TouchControls(root, {
   },
   onGyroCalibrateTap() {
     gyro.calibrate()
+  },
+  onMicTap() {
+    toggleMultiplayerMic()
   }
 })
+
+function toggleMultiplayerMic(): void {
+  if (!mpRoom) return
+  const status = mpRoom.getVoiceSnapshot().micStatus
+  if (status === 'off' || status === 'error') {
+    mouse.exitLock()
+  }
+  void mpRoom.toggleMic()
+}
 
 gyro.onPermissionChange = () => {
   syncTouchConfig()
@@ -91,6 +103,8 @@ function applySettings(next: UserSettings): void {
   audio.setEnabled(settings.soundEnabled)
   audio.setVolume(settings.soundVolume)
   keyboard.setBindings(settings.keyBindings)
+  keyboard.setVoiceKeyCodes(settings.voiceKeyCodes)
+  mpRoom?.setVoiceConfig(settings.voiceVolume, settings.voiceDeafened)
   mouse.setMode(settings.controlMode)
   mouse.setSensitivity(settings.mouseSensitivity)
   gyro.setConfig(
@@ -115,6 +129,7 @@ function syncCaptureState(): void {
   keyboard.setFlightActive(inFlight)
   mouse.setFlightActive(inFlight && !touchEnabled)
   touch.setFlightState(inFlight, inMpFlight, Boolean(mpSession?.world.spectator))
+  touch.setVoiceState(mpRoom?.getVoiceSnapshot().micStatus ?? 'off')
   mobile.setFlightActive(inFlight)
   audio.setPaused(!mpUi && campaign.phase === 'paused')
   ui.setPointerLockBanner(
@@ -192,22 +207,39 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
   syncCaptureState()
   ui.render()
 
-  const room = new NetWarsRoom(normalizedInvite, settings.playerName || 'Pilot')
+  const room = new NetWarsRoom(normalizedInvite, settings.playerName || 'Pilot', {
+    volume: settings.voiceVolume,
+    deafened: settings.voiceDeafened
+  })
   mpRoom = room
 
   room.onUpdate = () => {
     if (mpRoom !== room || !mpUi) return
-    mpUi.snapshot = room.getUiSnapshot()
+    const snap = room.getUiSnapshot()
+    mpUi.snapshot = snap
     mpUi.inviteUrl = buildInviteUrl(window.location.href, room.invite)
+    touch.setVoiceState(snap.voice.micStatus)
     if ((mpUi.view === 'lobby' || mpUi.view === 'name_entry') && !ui.hasOpenModal) {
       const active = document.activeElement
       const editingInput =
         active instanceof HTMLInputElement && active.closest('.nw-overlay-root') !== null
       if (!editingInput) {
         ui.render()
-      } else if (mpUi.view === 'name_entry' && mpUi.snapshot) {
-        ui.updateMpNameEntryScores(mpUi.snapshot)
+      } else if (mpUi.view === 'name_entry') {
+        ui.updateMpNameEntryScores(snap)
       }
+    } else if (mpUi.view === 'flight_menu' && !ui.hasOpenModal) {
+      ui.updateMpVoiceUi(snap)
+    }
+  }
+
+  room.onVoiceUpdate = () => {
+    if (mpRoom !== room || !mpUi) return
+    const snap = room.getUiSnapshot()
+    mpUi.snapshot = snap
+    touch.setVoiceState(snap.voice.micStatus)
+    if (!ui.hasOpenModal) {
+      ui.updateMpVoiceUi(snap)
     }
   }
 
@@ -469,6 +501,14 @@ const ui = new GameUi(
     onMpReturnToLobby() {
       returnToMultiplayerLobby()
     },
+    onMpToggleMic() {
+      audio.unlock()
+      toggleMultiplayerMic()
+    },
+    onMpUnlockVoice() {
+      audio.unlock()
+      void mpRoom?.unlockVoicePlayback()
+    },
     onRequestGyroPermission() {
       void gyro.requestPermission()
     },
@@ -653,6 +693,13 @@ keyboard.onConfirmKey = () => {
   return false
 }
 
+keyboard.onVoiceToggleKey = () => {
+  if (!mpRoom || ui.hasOpenModal) return false
+  audio.unlock()
+  toggleMultiplayerMic()
+  return true
+}
+
 mouse.onPointerLockChange = () => {
   syncCaptureState()
 }
@@ -714,12 +761,20 @@ window.visualViewport?.addEventListener('resize', () => {
   renderer.resize()
 })
 
-// Unlock audio on first user gesture anywhere
+// Unlock audio on first user gesture anywhere, and retry blocked voice playback / AudioContext
 const unlockOnce = (): void => {
   audio.unlock()
 }
 window.addEventListener('pointerdown', unlockOnce, { once: true })
 window.addEventListener('keydown', unlockOnce, { once: true })
+
+const unlockVoiceOnGesture = (): void => {
+  if (mpRoom?.needsVoiceUnlock()) {
+    void mpRoom.unlockVoicePlayback()
+  }
+}
+window.addEventListener('pointerdown', unlockVoiceOnGesture)
+window.addEventListener('keydown', unlockVoiceOnGesture)
 
 keyboard.attach()
 mouse.attach(renderer.canvas)

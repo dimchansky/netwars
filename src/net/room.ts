@@ -64,6 +64,7 @@ import {
 } from './protocol'
 import { SlotRegistry, type SlotHolder } from './slots'
 import { fetchTurnConfig } from './turn'
+import { VoiceController, type VoiceSnapshot } from './voice'
 
 export interface PeerInfo {
   peerId: string
@@ -98,6 +99,7 @@ export interface RoomUiSnapshot {
   slotScores: [number, number, number, number]
   peers: PeerInfo[]
   notice: string | null
+  voice: VoiceSnapshot
 }
 
 const DISCOVERY_WINDOW_MS = 350
@@ -175,6 +177,7 @@ export class NetWarsRoom {
   private readonly peers = new Map<string, PeerInfo>()
   private readonly busyUnreliable = new Set<string>()
   private sessionAbort: AbortController | null = null
+  private readonly voice: VoiceController
 
   private selfName: string
   private selfRole: PeerRole = 'lobby'
@@ -204,11 +207,52 @@ export class NetWarsRoom {
   private left = false
 
   onUpdate: (() => void) | null = null
+  onVoiceUpdate: (() => void) | null = null
   onSlotEvicted: ((reason: string) => void) | null = null
 
-  constructor(invite: InviteParams, playerName: string) {
+  constructor(
+    invite: InviteParams,
+    playerName: string,
+    voiceOpts?: { volume?: number; deafened?: boolean }
+  ) {
     this.invite = { ...invite }
     this.selfName = playerName.trim().slice(0, 16) || 'Pilot'
+    this.voice = new VoiceController({
+      volume: voiceOpts?.volume,
+      deafened: voiceOpts?.deafened,
+      attachStream: (stream) => {
+        if (!this.room || this.left) throw new Error('Room not connected')
+        this.room.addStream(stream)
+      },
+      detachStream: (stream) => {
+        if (!this.room || this.left) return
+        this.room.removeStream(stream)
+      },
+      onChange: () => {
+        if (!this.left) this.onVoiceUpdate?.()
+      }
+    })
+  }
+
+  toggleMic(): Promise<void> {
+    return this.voice.toggleMic()
+  }
+
+  needsVoiceUnlock(): boolean {
+    return this.voice.needsPlaybackUnlock()
+  }
+
+  unlockVoicePlayback(): Promise<void> {
+    return this.voice.unlockPlayback()
+  }
+
+  setVoiceConfig(volume: number, deafened: boolean): void {
+    this.voice.setVolume(volume)
+    this.voice.setDeafened(deafened)
+  }
+
+  getVoiceSnapshot(): VoiceSnapshot {
+    return this.voice.getSnapshot()
   }
 
   get selfPeerId(): string {
@@ -318,6 +362,8 @@ export class NetWarsRoom {
       }
     }, listen)
     room.onError((err) => this.handleRoomError(err), listen)
+    room.onPeerStream((peerId, stream) => this.voice.addRemoteStream(peerId, stream), listen)
+    room.onPeerStreamEnd((peerId, stream) => this.voice.removeRemoteStream(peerId, stream), listen)
     this.stateCh.onPacket((from, bytes) => this.handleUnreliable(from, bytes), listen)
     this.ctrlCh.onPacket((from, bytes) => this.handleReliable(from, bytes), listen)
 
@@ -528,7 +574,8 @@ export class NetWarsRoom {
       slots,
       slotScores,
       peers: Array.from(this.peers.values()),
-      notice: this.notice
+      notice: this.notice,
+      voice: this.voice.getSnapshot()
     }
   }
 
@@ -546,6 +593,7 @@ export class NetWarsRoom {
       window.clearTimeout(this.discoveryTimer)
       this.discoveryTimer = null
     }
+    this.voice.dispose()
     this.sessionAbort?.abort()
     this.sessionAbort = null
     this.room?.leave()
@@ -602,6 +650,7 @@ export class NetWarsRoom {
     this.peers.delete(peerId)
     this.busyUnreliable.delete(peerId)
     this.slots?.releasePeer(peerId)
+    this.voice.removePeer(peerId)
 
     if (this.activeWorld) {
       if (peer && peer.slot >= 0 && peer.slot <= 3 && this.activeWorld.peers[peer.slot]?.peerId === peerId) {

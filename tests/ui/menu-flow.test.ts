@@ -117,7 +117,7 @@ describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
       const fallback = loadSettings()
       expect(fallback.lastRoomName).toBe('')
 
-      // Preserves intentionally empty [] bindings, strips non-strings, and deduplicates legacy cross-action conflicts
+      // Preserves intentionally empty [] bindings, strips non-strings, and deduplicates legacy cross-action conflicts (including voiceKeyCodes)
       store.set(
         'netwars.settings.v1',
         JSON.stringify({
@@ -125,13 +125,19 @@ describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
             up: ['Space', 123, ''],
             fire: ['Space'],
             ctrl: []
-          }
+          },
+          voiceKeyCodes: ['Space', 'KeyV'],
+          voiceVolume: 2.5,
+          voiceDeafened: true
         })
       )
       const deduped = loadSettings()
       expect(deduped.keyBindings.up).toEqual(['Space'])
       expect(deduped.keyBindings.fire).toEqual([])
       expect(deduped.keyBindings.ctrl).toEqual([])
+      expect(deduped.voiceKeyCodes).toEqual(['KeyV'])
+      expect(deduped.voiceVolume).toBe(1)
+      expect(deduped.voiceDeafened).toBe(true)
     } finally {
       Object.defineProperty(globalThis, 'localStorage', {
         configurable: true,
