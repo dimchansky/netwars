@@ -1299,7 +1299,7 @@ body,
 .nw-mp-connect-form {
   position: relative;
   z-index: 2;
-  width: min(460px, 100%);
+  width: min(480px, 100%);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1307,6 +1307,37 @@ body,
   background: rgba(8, 10, 16, 0.86);
   border: 1px solid rgba(255, 85, 85, 0.45);
   border-radius: 6px;
+}
+
+.nw-input-with-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  max-width: 240px;
+}
+
+.nw-input-with-btn input {
+  min-width: 0;
+  flex: 1 1 auto;
+  width: 0;
+}
+
+.nw-pass-toggle {
+  flex-shrink: 0;
+  padding: 6px 10px;
+}
+
+.nw-mp-connect-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.nw-mp-connect-actions .nw-btn {
+  flex: 1 1 160px;
 }
 
 /* --- MP Step 2: Authentic 3D 4-Ship Lobby --- */
@@ -1630,6 +1661,13 @@ body,
 
 /* --- Phase 7 Mobile Portrait (< 560px) --- */
 
+@media (max-width: 600px) {
+  .nw-input-with-btn {
+    max-width: 100%;
+    width: 100%;
+  }
+}
+
 @media (max-width: 560px) {
   .nw-mp-ship-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1663,7 +1701,7 @@ body,
     max-height: 112px;
   }
   .nw-mp-connect-slot {
-    height: 72px;
+    height: 56px;
   }
   .nw-mp-connect-form {
     padding: 10px 14px;

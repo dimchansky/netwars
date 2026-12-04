@@ -125,14 +125,25 @@ function syncCaptureState(): void {
 
 function openMultiplayerSetup(prefill?: InviteParams, initialError?: string): void {
   campaign.abandonToTitle()
+  const hasSavedRoom = settings.lastRoomName.length > 0
+  const draftRoom = prefill?.room || (hasSavedRoom ? settings.lastRoomName : generateRoomName())
+  const draftMode = prefill?.mode ?? settings.lastSignalingMode
+  const draftPassword = prefill
+    ? (prefill.password ?? '')
+    : hasSavedRoom
+      ? settings.lastRoomPassword
+      : canEncryptOverMqtt()
+        ? generateRoomPassword()
+        : ''
   mpUi = {
     view: 'lobby',
     snapshot: null,
     connecting: false,
     error: initialError ?? null,
     inviteUrl: '',
-    draftRoom: prefill?.room ?? generateRoomName(),
-    draftMode: prefill?.mode ?? 'mqtt'
+    draftRoom,
+    draftPassword,
+    draftMode
   }
   syncCaptureState()
   ui.render()
@@ -162,12 +173,12 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
       ? invite.turnKey || undefined
       : invite.turnKey || settings.turnAccessKey || undefined
 
+  const cleanPassword = invite.password?.trim().slice(0, 64) || undefined
+
   const normalizedInvite: InviteParams = {
     room: invite.room,
     mode: invite.mode,
-    password:
-      invite.password ??
-      (invite.mode === 'mqtt' && canEncryptOverMqtt() ? generateRoomPassword() : undefined),
+    ...(cleanPassword ? { password: cleanPassword } : {}),
     ...(effectiveTurnUrl ? { turnUrl: effectiveTurnUrl } : {}),
     ...(effectiveTurnKey ? { turnKey: effectiveTurnKey } : {})
   }
@@ -179,6 +190,7 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     error: noticeOverride ?? null,
     inviteUrl: buildInviteUrl(window.location.href, normalizedInvite),
     draftRoom: normalizedInvite.room,
+    draftPassword: normalizedInvite.password ?? '',
     draftMode: normalizedInvite.mode
   }
   syncCaptureState()
@@ -222,6 +234,20 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     mpUi.connecting = false
     mpUi.snapshot = room.getUiSnapshot()
     mpUi.inviteUrl = buildInviteUrl(window.location.href, room.invite)
+    // Remember last connected room/password/signaling for subsequent visits
+    if (
+      settings.lastRoomName !== normalizedInvite.room ||
+      settings.lastRoomPassword !== (normalizedInvite.password ?? '') ||
+      settings.lastSignalingMode !== normalizedInvite.mode
+    ) {
+      settings = {
+        ...settings,
+        lastRoomName: normalizedInvite.room,
+        lastRoomPassword: normalizedInvite.password ?? '',
+        lastSignalingMode: normalizedInvite.mode
+      }
+      saveSettings(settings)
+    }
     window.history.replaceState(null, '', new URL(mpUi.inviteUrl).hash)
     ui.render()
   } catch (err) {
@@ -393,9 +419,13 @@ const ui = new GameUi(
     onUpdateSettings(next) {
       applySettings(next)
     },
-    onMpJoinRoom(roomName: string, mode: SignalingMode) {
+    onMpJoinRoom(roomName: string, mode: SignalingMode, password: string) {
       audio.unlock()
-      void joinMultiplayerRoom({ room: roomName, mode })
+      void joinMultiplayerRoom({
+        room: roomName,
+        mode,
+        ...(password ? { password } : {})
+      })
     },
     onMpLeaveRoom() {
       leaveMultiplayerRoom()

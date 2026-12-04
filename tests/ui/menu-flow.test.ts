@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { defaultSettings, loadSettings } from '../../src/app/settings'
 import { MODELS, type ModelName } from '../../src/assets/models'
 import { KeyboardInput } from '../../src/input/keyboard'
 import { computeModelRadius } from '../../src/render/meshes'
@@ -73,5 +74,51 @@ describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
     fire('ArrowDown')
     fire('F1')
     expect(received).toEqual(['ArrowDown', 'ArrowLeft', 'ArrowRight', 'F1'])
+  })
+
+  it('validates persisted multiplayer room name, password, and signaling mode in loadSettings()', () => {
+    const store = new Map<string, string>()
+    const origStorage = globalThis.localStorage
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, v)
+      }
+    })
+    try {
+      expect(defaultSettings().lastRoomName).toBe('')
+      expect(defaultSettings().lastRoomPassword).toBe('')
+      expect(defaultSettings().lastSignalingMode).toBe('mqtt')
+
+      store.set(
+        'netwars.settings.v1',
+        JSON.stringify({
+          lastRoomName: '  my-room_01  ',
+          lastRoomPassword: `  ${'x'.repeat(80)}  `,
+          lastSignalingMode: 'tab'
+        })
+      )
+      const valid = loadSettings()
+      expect(valid.lastRoomName).toBe('my-room_01')
+      expect(valid.lastRoomPassword).toBe('x'.repeat(64))
+      expect(valid.lastSignalingMode).toBe('tab')
+
+      store.set(
+        'netwars.settings.v1',
+        JSON.stringify({
+          lastRoomName: 'bad room name!!',
+          lastSignalingMode: 'invalid'
+        })
+      )
+      const fallback = loadSettings()
+      expect(fallback.lastRoomName).toBe('')
+      expect(fallback.lastSignalingMode).toBe('mqtt')
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        configurable: true,
+        value: origStorage
+      })
+    }
   })
 })

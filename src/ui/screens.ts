@@ -26,7 +26,12 @@ import type { ModelName } from '../assets/models'
 import type { KeyName } from '../core/types'
 import type { GyroPermissionState } from '../input/gyro'
 import { PAUSE_CODES } from '../input/keyboard'
-import type { SignalingMode } from '../net/invite'
+import {
+  canEncryptOverMqtt,
+  generateRoomName,
+  generateRoomPassword,
+  type SignalingMode
+} from '../net/invite'
 import type { RoomUiSnapshot } from '../net/room'
 import type { MenuModelSlot } from '../render/renderer'
 
@@ -74,6 +79,7 @@ export interface MultiplayerUiState {
   error: string | null
   inviteUrl: string
   draftRoom: string
+  draftPassword: string
   draftMode: SignalingMode
 }
 
@@ -92,7 +98,7 @@ export interface UiCallbacks {
   onSubmitHighScore(initials: string): void
   onUpdateSettings(next: UserSettings): void
   // Multiplayer lobby & flight callbacks
-  onMpJoinRoom(room: string, mode: SignalingMode): void
+  onMpJoinRoom(room: string, mode: SignalingMode, password: string): void
   onMpLeaveRoom(): void
   onMpSetPlayerName(name: string): void
   onMpClaimSlot(slot: number): void
@@ -831,8 +837,6 @@ export class GameUi {
         form.appendChild(el('div', 'nw-notice', mp.error))
       }
 
-      let roomVal = mp.draftRoom
-      let modeVal: SignalingMode = mp.draftMode
       let nameVal = s.playerName || 'Pilot'
       let turnUrlVal = s.turnBrokerUrl
       let turnKeyVal = s.turnAccessKey
@@ -874,24 +878,53 @@ export class GameUi {
       const roomInput = document.createElement('input')
       roomInput.type = 'text'
       roomInput.maxLength = 64
-      roomInput.value = roomVal
+      roomInput.value = mp.draftRoom
       roomInput.dataset.testid = 'mp-room-input'
       roomInput.addEventListener('input', () => {
-        roomVal = roomInput.value
+        mp.draftRoom = roomInput.value
       })
       roomRow.appendChild(roomInput)
       form.appendChild(roomRow)
 
+      const passRow = el('div', 'nw-field')
+      passRow.appendChild(el('span', '', 'Room Password'))
+      const passWrap = el('div', 'nw-input-with-btn')
+      const passInput = document.createElement('input')
+      passInput.type = 'password'
+      passInput.autocomplete = 'off'
+      passInput.maxLength = 64
+      passInput.placeholder = 'Empty = unencrypted'
+      passInput.value = mp.draftPassword
+      passInput.dataset.testid = 'mp-password-input'
+      passInput.addEventListener('input', () => {
+        mp.draftPassword = passInput.value
+      })
+      const togglePassBtn = el('button', 'nw-btn nw-btn-sm nw-pass-toggle', 'Show') as HTMLButtonElement
+      togglePassBtn.type = 'button'
+      togglePassBtn.dataset.menuUtility = 'true'
+      togglePassBtn.dataset.testid = 'mp-password-toggle'
+      togglePassBtn.setAttribute('aria-pressed', 'false')
+      togglePassBtn.addEventListener('click', () => {
+        const revealed = passInput.type === 'password'
+        passInput.type = revealed ? 'text' : 'password'
+        togglePassBtn.textContent = revealed ? 'Hide' : 'Show'
+        togglePassBtn.setAttribute('aria-pressed', revealed ? 'true' : 'false')
+      })
+      passWrap.appendChild(passInput)
+      passWrap.appendChild(togglePassBtn)
+      passRow.appendChild(passWrap)
+      form.appendChild(passRow)
+
       form.appendChild(
         selectField(
           'Signaling',
-          modeVal,
+          mp.draftMode,
           [
             ['mqtt', 'Internet (Public MQTT)'],
             ['tab', 'Local Tabs (Same Browser)']
           ],
           (v) => {
-            modeVal = v as SignalingMode
+            mp.draftMode = v as SignalingMode
           }
         )
       )
@@ -926,6 +959,7 @@ export class GameUi {
 
       this.flushPendingInputs = () => persistConnectSettings()
 
+      const connectActions = el('div', 'nw-mp-connect-actions')
       const joinBtn = el(
         'button',
         'nw-btn nw-btn-hi',
@@ -934,13 +968,35 @@ export class GameUi {
       joinBtn.type = 'submit'
       joinBtn.disabled = mp.connecting
       joinBtn.dataset.testid = 'mp-join-btn'
-      form.appendChild(joinBtn)
+      connectActions.appendChild(joinBtn)
+
+      const randomBtn = el('button', 'nw-btn', 'NEW RANDOM ROOM') as HTMLButtonElement
+      randomBtn.type = 'button'
+      randomBtn.disabled = mp.connecting
+      randomBtn.dataset.menuUtility = 'true'
+      randomBtn.dataset.testid = 'mp-random-room-btn'
+      randomBtn.addEventListener('click', () => {
+        const nextRoom = generateRoomName()
+        const nextPass = canEncryptOverMqtt() ? generateRoomPassword() : ''
+        mp.draftRoom = nextRoom
+        mp.draftPassword = nextPass
+        roomInput.value = nextRoom
+        passInput.value = nextPass
+        const cur = this.getSettings()
+        this.callbacks.onUpdateSettings({
+          ...cur,
+          lastRoomName: nextRoom,
+          lastRoomPassword: nextPass
+        })
+      })
+      connectActions.appendChild(randomBtn)
+      form.appendChild(connectActions)
 
       form.addEventListener('submit', (e) => {
         e.preventDefault()
         if (mp.connecting) return
         persistConnectSettings()
-        this.callbacks.onMpJoinRoom(roomVal.trim(), modeVal)
+        this.callbacks.onMpJoinRoom(mp.draftRoom.trim(), mp.draftMode, mp.draftPassword.trim())
       })
 
       screen.appendChild(form)

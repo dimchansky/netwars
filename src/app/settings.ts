@@ -4,6 +4,7 @@
 
 import { DEFAULT_KEY_BINDINGS, type KeyBindings } from '../input/keyboard'
 import type { ControlMode } from '../input/mouse'
+import { isValidRoomName, type SignalingMode } from '../net/invite'
 import type { GraphicsMode } from '../render/meshes'
 import type { FramingMode } from '../render/renderer'
 
@@ -21,6 +22,10 @@ export interface UserSettings {
   playerName: string
   turnBrokerUrl: string
   turnAccessKey: string
+  // Phase 8: Persisted multiplayer lobby room preferences
+  lastRoomName: string
+  lastRoomPassword: string
+  lastSignalingMode: SignalingMode
   // Phase 4: Mobile touch & gyroscope controls
   touchControlsMode: TouchControlsMode
   touchHandedness: TouchHandedness
@@ -46,6 +51,9 @@ export function defaultSettings(): UserSettings {
     playerName: 'Pilot',
     turnBrokerUrl: '',
     turnAccessKey: '',
+    lastRoomName: '',
+    lastRoomPassword: '',
+    lastSignalingMode: 'mqtt',
     touchControlsMode: 'auto',
     touchHandedness: 'left_stick',
     touchSensitivity: 1.0,
@@ -88,6 +96,15 @@ export function loadSettings(): UserSettings {
           : defaults.playerName,
       turnBrokerUrl: typeof parsed.turnBrokerUrl === 'string' ? parsed.turnBrokerUrl.trim() : '',
       turnAccessKey: typeof parsed.turnAccessKey === 'string' ? parsed.turnAccessKey.trim() : '',
+      lastRoomName:
+        typeof parsed.lastRoomName === 'string' && isValidRoomName(parsed.lastRoomName.trim())
+          ? parsed.lastRoomName.trim()
+          : '',
+      lastRoomPassword:
+        typeof parsed.lastRoomPassword === 'string'
+          ? parsed.lastRoomPassword.trim().slice(0, 64)
+          : '',
+      lastSignalingMode: parsed.lastSignalingMode === 'tab' ? 'tab' : 'mqtt',
       touchControlsMode:
         parsed.touchControlsMode === 'on' || parsed.touchControlsMode === 'off'
           ? parsed.touchControlsMode

@@ -338,4 +338,71 @@ test.describe('Mobile UX & Touch Controls', () => {
     expect(ctaBox!.y + ctaBox!.height).toBeLessThanOrEqual(390)
     await ctxLand.close()
   })
+
+  test('persists MP room name, password, and signaling mode with Show/Hide and New Random Room', async ({
+    browser
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true
+    })
+    const page = await context.newPage()
+    await page.goto('/')
+
+    // 1. First visit auto-generates room name + password (masked by default)
+    await page.getByTestId('btn-multiplayer').click()
+    const roomInput = page.getByTestId('mp-room-input')
+    const passInput = page.getByTestId('mp-password-input')
+    const toggleBtn = page.getByTestId('mp-password-toggle')
+
+    const initialRoom = await roomInput.inputValue()
+    const initialPass = await passInput.inputValue()
+    expect(initialRoom).toMatch(/^arena-[0-9a-f]{8}$/)
+    expect(initialPass.length).toBeGreaterThan(0)
+    await expect(passInput).toHaveAttribute('type', 'password')
+
+    // Zero horizontal overflow on 390x844 portrait connect screen
+    expect(
+      await page.locator('.nw-retro-screen').evaluate((el) => el.scrollWidth > el.clientWidth + 1)
+    ).toBe(false)
+
+    // 2. Show / Hide toggles password visibility
+    await toggleBtn.click()
+    await expect(passInput).toHaveAttribute('type', 'text')
+    await toggleBtn.click()
+    await expect(passInput).toHaveAttribute('type', 'password')
+
+    // 3. Enter custom room + password + Local Tabs, join, leave, re-open -> remembered
+    await roomInput.fill('custom-lobby-42')
+    await passInput.fill('secret-123')
+    await page.locator('.nw-mp-connect-form select').selectOption('tab')
+    await page.getByTestId('mp-join-btn').click()
+    await expect(page.getByText('ROOM: custom-lobby-42')).toBeVisible({ timeout: 5_000 })
+
+    await page.getByTestId('mp-leave-btn').click()
+    await page.getByTestId('btn-multiplayer').click()
+    await expect(page.getByTestId('mp-room-input')).toHaveValue('custom-lobby-42')
+    await expect(page.getByTestId('mp-password-input')).toHaveValue('secret-123')
+    await expect(page.locator('.nw-mp-connect-form select')).toHaveValue('tab')
+
+    // 4. Clearing password explicitly and joining keeps it empty on next visit
+    await page.getByTestId('mp-password-input').fill('')
+    await page.getByTestId('mp-join-btn').click()
+    await expect(page.getByText('ROOM: custom-lobby-42')).toBeVisible({ timeout: 5_000 })
+    await page.getByTestId('mp-leave-btn').click()
+    await page.getByTestId('btn-multiplayer').click()
+    await expect(page.getByTestId('mp-room-input')).toHaveValue('custom-lobby-42')
+    await expect(page.getByTestId('mp-password-input')).toHaveValue('')
+
+    // 5. NEW RANDOM ROOM generates a fresh room + password
+    await page.getByTestId('mp-random-room-btn').click()
+    const randomRoom = await page.getByTestId('mp-room-input').inputValue()
+    const randomPass = await page.getByTestId('mp-password-input').inputValue()
+    expect(randomRoom).toMatch(/^arena-[0-9a-f]{8}$/)
+    expect(randomRoom).not.toBe('custom-lobby-42')
+    expect(randomPass.length).toBeGreaterThan(0)
+
+    await context.close()
+  })
 })
