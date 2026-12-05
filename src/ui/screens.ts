@@ -34,7 +34,7 @@ import {
   generateRoomName,
   generateRoomPassword
 } from '../net/invite'
-import type { MicStatus } from '@dimchansky/meshpost'
+import type { MicStatus } from '@dimchansky/meshpost/voice'
 import type { RoomUiSnapshot } from '../net/room'
 import type { MenuModelSlot } from '../render/renderer'
 

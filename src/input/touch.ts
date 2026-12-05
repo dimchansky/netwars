@@ -9,7 +9,7 @@
 import { isFullscreen, isFullscreenSupported, toggleFullscreen } from '../app/mobile'
 import type { TouchHandedness } from '../app/settings'
 import type { MouseSteeringInput } from '../core/player'
-import type { MicStatus } from '@dimchansky/meshpost'
+import type { MicStatus } from '@dimchansky/meshpost/voice'
 import type { FrameKeyMap, KeyLatch, KeyName } from '../core/types'
 import type { GyroPermissionState } from './gyro'
 import {

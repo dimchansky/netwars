@@ -1,14 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import {
-  createVoice,
-  fetchTurnCredentials,
-  joinRoom,
-  tabSignaling,
-  withLocalTabs,
-  type Discovery,
-  type Signaling,
-  type SignalingState
-} from '@dimchansky/meshpost'
+import { withLocalTabs } from '@dimchansky/meshpost/combine'
+import { joinRoom, type RTCPeerConnectionConstructor } from '@dimchansky/meshpost/room'
+import type { Discovery, Signaling, SignalingState } from '@dimchansky/meshpost/signaling'
+import { tabSignaling } from '@dimchansky/meshpost/tabs'
+import { fetchTurnCredentials } from '@dimchansky/meshpost/turn'
+import { createVoice } from '@dimchansky/meshpost/voice'
 import {
   buildInviteUrl,
   isValidRoomName,
@@ -74,7 +70,7 @@ describe('net/invite URL fragment codec', () => {
   })
 })
 
-describe('@dimchansky/meshpost 0.3.0 integration (fetchTurnCredentials, withLocalTabs, createVoice)', () => {
+describe('@dimchansky/meshpost 0.4.1 subpath & constructor DI integration', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
@@ -155,20 +151,21 @@ describe('@dimchansky/meshpost 0.3.0 integration (fetchTurnCredentials, withLoca
     expect(primaryClosed).toBe(true)
   })
 
-  it('createVoice binds cleanly to Room, updates volume/deafen, and auto-closes on room.leave()', () => {
-    vi.stubGlobal(
-      'RTCPeerConnection',
-      class {
-        close(): void {}
-      }
-    )
+  it('createVoice binds cleanly via RTCPeerConnection constructor DI without globalThis stubbing', () => {
+    const NoopPeerConnection = class {
+      close(): void {}
+    } as unknown as RTCPeerConnectionConstructor
+
     const room = joinRoom('voice-unit-room', {
       appId: 'netwars-206',
-      signaling: tabSignaling()
+      signaling: tabSignaling(),
+      RTCPeerConnection: NoopPeerConnection
     })
     const voice = createVoice(room, { volume: 0.75, deafened: false })
 
     expect(voice.micStatus).toBe('off')
+    expect(voice.deviceId).toBeNull()
+    expect(voice.mutedPeers).toEqual([])
     expect(voice.volume).toBe(0.75)
     expect(voice.deafened).toBe(false)
 
@@ -190,10 +187,16 @@ describe('@dimchansky/meshpost 0.3.0 integration (fetchTurnCredentials, withLoca
 })
 
 describe('net/room formatRoomError', () => {
-  it('formats all 5 Meshpost 0.3.0 RoomErrorCode variants into actionable notices', () => {
+  it('formats all 7 Meshpost 0.4.1 RoomErrorCode variants into actionable notices', () => {
     expect(
       formatRoomError({ code: 'decrypt-failed', message: 'bad tag', peerId: 'peer-1' })
     ).toMatch(/password/i)
+    expect(
+      formatRoomError({ code: 'clock-skew', message: 'skew > 60s' })
+    ).toMatch(/clock is out of sync/i)
+    expect(
+      formatRoomError({ code: 'auth-failed', message: 'bad sig', peerId: 'peer-3' })
+    ).toMatch(/verification/i)
     expect(formatRoomError({ code: 'room-full', message: 'max peers' })).toMatch(/full/i)
     expect(
       formatRoomError({ code: 'ice-failed', message: 'ice failed', peerId: 'peer-2' })

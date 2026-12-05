@@ -10,24 +10,30 @@
  *   and clean Lobby return on >5s hidden-tab or bfcache reconnect.
  */
 
+import { createChannel, type Channel } from '@dimchansky/meshpost/channel'
+import { withLocalTabs } from '@dimchansky/meshpost/combine'
+import { mqttSignaling } from '@dimchansky/meshpost/mqtt'
 import {
-  createChannel,
-  createVoice,
-  fetchTurnCredentials,
   joinRoom,
-  mqttSignaling,
-  tabSignaling,
-  withLocalTabs,
-  type Channel,
-  type MicStatus,
   type PeerRoute,
   type Room,
   type RoomError,
   type RoomErrorCode,
-  type SignalingState,
+  type RTCPeerConnectionConstructor
+} from '@dimchansky/meshpost/room'
+import type {
+  Signaling,
+  SignalingState,
+  WebSocketConstructor
+} from '@dimchansky/meshpost/signaling'
+import { tabSignaling } from '@dimchansky/meshpost/tabs'
+import { fetchTurnCredentials } from '@dimchansky/meshpost/turn'
+import {
+  createVoice,
+  type MicStatus,
   type Voice,
   type VoiceSnapshot
-} from '@dimchansky/meshpost'
+} from '@dimchansky/meshpost/voice'
 import { SINGLE_PLAYER_HZ } from '../core/constants'
 import {
   applyRemotePeerSnapshot,
@@ -119,11 +125,21 @@ function clampVoiceVolume(v: number | undefined): number {
   return Math.max(0, Math.min(1, v))
 }
 
-/** Map a Meshpost 0.3.0 RoomError to an actionable user-facing notice string. */
+export interface RoomRuntimeDeps {
+  RTCPeerConnection?: RTCPeerConnectionConstructor
+  WebSocket?: WebSocketConstructor
+  signaling?: Signaling
+}
+
+/** Map a Meshpost RoomError to an actionable user-facing notice string. */
 export function formatRoomError(err: RoomError): string {
   switch (err.code) {
     case 'decrypt-failed':
       return 'Unable to decrypt room messages — check the room password.'
+    case 'clock-skew':
+      return 'Device clock is out of sync (>60s skew) — enable automatic date & time in system settings to join encrypted rooms.'
+    case 'auth-failed':
+      return 'Peer failed cryptographic identity or handshake verification — connection rejected.'
     case 'room-full':
       return 'Room is full (maximum peers reached).'
     case 'ice-failed':
@@ -168,9 +184,9 @@ export class NetWarsRoom {
   private eventSeq = 0
   private pingSeq = 0
   private sendTick = 0
-  private pingTimer: number | null = null
-  private statsTimer: number | null = null
-  private discoveryTimer: number | null = null
+  private pingTimer: ReturnType<typeof setInterval> | null = null
+  private statsTimer: ReturnType<typeof setInterval> | null = null
+  private discoveryTimer: ReturnType<typeof setTimeout> | null = null
 
   private pendingHits: IncomingHitEvent[] = []
   private pendingSats: IncomingSatEvent[] = []
@@ -184,7 +200,8 @@ export class NetWarsRoom {
   constructor(
     invite: InviteParams,
     playerName: string,
-    voiceOpts?: { volume?: number; deafened?: boolean }
+    voiceOpts?: { volume?: number; deafened?: boolean },
+    private readonly deps?: RoomRuntimeDeps
   ) {
     this.invite = { ...invite }
     this.selfName = playerName.trim().slice(0, 16) || 'Pilot'
@@ -212,12 +229,14 @@ export class NetWarsRoom {
     return {
       micStatus: 'off',
       micError: null,
+      deviceId: null,
       autoplayBlocked: false,
       deafened: this.voiceDeafened,
       volume: this.voiceVolume,
       selfSpeaking: false,
       remotePeers: [],
-      speakingPeers: []
+      speakingPeers: [],
+      mutedPeers: []
     }
   }
 
@@ -280,12 +299,21 @@ export class NetWarsRoom {
           : undefined
     this.encrypted = Boolean(usePassword)
 
+    const signaling =
+      this.deps?.signaling ??
+      (this.invite.mode === 'tab'
+        ? tabSignaling()
+        : withLocalTabs(
+            mqttSignaling(this.deps?.WebSocket ? { WebSocket: this.deps.WebSocket } : undefined)
+          ))
+
     const room = joinRoom(this.invite.room, {
       appId: 'netwars-206',
       password: usePassword,
-      signaling: this.invite.mode === 'tab' ? tabSignaling() : withLocalTabs(mqttSignaling()),
+      signaling,
       maxPeers: 32,
-      ...(turnConfig ? { turnConfig } : {})
+      ...(turnConfig ? { turnConfig } : {}),
+      ...(this.deps?.RTCPeerConnection ? { RTCPeerConnection: this.deps.RTCPeerConnection } : {})
     })
 
     this.room = room
@@ -320,13 +348,13 @@ export class NetWarsRoom {
     this.ctrlCh.onPacket((from, bytes) => this.handleReliable(from, bytes), listen)
 
     this.discoveryReady = false
-    this.discoveryTimer = window.setTimeout(() => {
+    this.discoveryTimer = setTimeout(() => {
       this.discoveryReady = true
       this.onUpdate?.()
     }, DISCOVERY_WINDOW_MS)
 
-    this.pingTimer = window.setInterval(() => this.sendPingsAndCheckLiveness(), PING_INTERVAL_MS)
-    this.statsTimer = window.setInterval(() => void this.pollStats(), STATS_POLL_MS)
+    this.pingTimer = setInterval(() => this.sendPingsAndCheckLiveness(), PING_INTERVAL_MS)
+    this.statsTimer = setInterval(() => void this.pollStats(), STATS_POLL_MS)
     this.onUpdate?.()
   }
 
@@ -532,15 +560,15 @@ export class NetWarsRoom {
   leave(): void {
     this.left = true
     if (this.pingTimer !== null) {
-      window.clearInterval(this.pingTimer)
+      clearInterval(this.pingTimer)
       this.pingTimer = null
     }
     if (this.statsTimer !== null) {
-      window.clearInterval(this.statsTimer)
+      clearInterval(this.statsTimer)
       this.statsTimer = null
     }
     if (this.discoveryTimer !== null) {
-      window.clearTimeout(this.discoveryTimer)
+      clearTimeout(this.discoveryTimer)
       this.discoveryTimer = null
     }
     this.sessionAbort?.abort()
@@ -882,7 +910,7 @@ export class NetWarsRoom {
     }
   }
 
-  private async pollStats(): Promise<void> {
+  async pollStats(): Promise<void> {
     const room = this.room
     if (!room || this.left || this.peers.size === 0) return
     for (const peer of this.peers.values()) {

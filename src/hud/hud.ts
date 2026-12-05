@@ -21,7 +21,7 @@ import {
   type MultiplayerWorldState
 } from '../core/multiplayer'
 import { computeRadarBlip } from '../core/radar'
-import type { VoiceSnapshot } from '@dimchansky/meshpost'
+import type { VoiceSnapshot } from '@dimchansky/meshpost/voice'
 import type { SinglePlayerWorldState } from '../core/types'
 import type { GraphicsMode } from '../render/meshes'
 
