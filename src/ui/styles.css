@@ -1311,6 +1311,14 @@ body,
   border-radius: 6px;
 }
 
+.nw-mp-connect-form .nw-field {
+  margin-bottom: 0;
+}
+
+.nw-private-topic-btn {
+  white-space: nowrap;
+}
+
 .nw-input-with-btn {
   display: flex;
   align-items: center;
@@ -1712,11 +1720,16 @@ body,
     max-height: 112px;
   }
   .nw-mp-connect-slot {
-    height: 56px;
+    height: 42px;
   }
   .nw-mp-connect-form {
-    padding: 10px 14px;
-    gap: 5px;
+    padding: 8px 14px;
+    gap: 4px;
+  }
+  .nw-mp-connect-form .nw-field input,
+  .nw-mp-connect-form .nw-btn-sm {
+    padding: 4px 8px;
+    font-size: 0.82rem;
   }
   .nw-help-body {
     gap: 6px;

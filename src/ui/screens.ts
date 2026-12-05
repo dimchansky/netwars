@@ -30,7 +30,7 @@ import {
   type BindableAction
 } from '../input/keyboard'
 import {
-  canEncryptOverMqtt,
+  canUseWebCrypto,
   generateRoomName,
   generateRoomPassword
 } from '../net/invite'
@@ -87,6 +87,7 @@ export interface MultiplayerUiState {
   inviteUrl: string
   draftRoom: string
   draftPassword: string
+  draftPrivateTopic: boolean
 }
 
 export interface UiCallbacks {
@@ -104,7 +105,7 @@ export interface UiCallbacks {
   onSubmitHighScore(initials: string): void
   onUpdateSettings(next: UserSettings): void
   // Multiplayer lobby & flight callbacks
-  onMpJoinRoom(room: string, password: string): void
+  onMpJoinRoom(room: string, password: string, privateTopic: boolean): void
   onMpLeaveRoom(): void
   onMpSetPlayerName(name: string): void
   onMpClaimSlot(slot: number): void
@@ -1013,6 +1014,45 @@ export class GameUi {
       passRow.appendChild(passWrap)
       form.appendChild(passRow)
 
+      const privateRow = el('div', 'nw-field')
+      privateRow.appendChild(el('span', '', 'Private Topic'))
+      const privateBtn = el(
+        'button',
+        'nw-btn nw-btn-sm nw-private-topic-btn',
+        'Off — Standard'
+      ) as HTMLButtonElement
+      privateBtn.type = 'button'
+      privateBtn.dataset.menuUtility = 'true'
+      privateBtn.dataset.testid = 'mp-private-topic-toggle'
+
+      const syncPrivateTopicBtn = (): void => {
+        const cryptoOk = canUseWebCrypto()
+        const hasPass = mp.draftPassword.trim().length > 0
+        const effectiveOn = cryptoOk && hasPass && mp.draftPrivateTopic
+        privateBtn.disabled = mp.connecting || !cryptoOk || !hasPass
+        privateBtn.classList.toggle('nw-btn-hi', effectiveOn)
+        privateBtn.setAttribute('aria-pressed', effectiveOn ? 'true' : 'false')
+        privateBtn.textContent = !cryptoOk
+          ? 'Off (Requires HTTPS)'
+          : !hasPass
+            ? 'Off (Requires password)'
+            : effectiveOn
+              ? 'On — Stealth Topic'
+              : 'Off — Standard'
+      }
+      syncPrivateTopicBtn()
+
+      passInput.addEventListener('input', () => {
+        syncPrivateTopicBtn()
+      })
+      privateBtn.addEventListener('click', () => {
+        if (privateBtn.disabled) return
+        mp.draftPrivateTopic = !mp.draftPrivateTopic
+        syncPrivateTopicBtn()
+      })
+      privateRow.appendChild(privateBtn)
+      form.appendChild(privateRow)
+
       const turnRow = el('div', 'nw-field')
       turnRow.appendChild(el('span', '', 'TURN Broker URL'))
       const turnInput = document.createElement('input')
@@ -1061,16 +1101,19 @@ export class GameUi {
       randomBtn.dataset.testid = 'mp-random-room-btn'
       randomBtn.addEventListener('click', () => {
         const nextRoom = generateRoomName()
-        const nextPass = canEncryptOverMqtt() ? generateRoomPassword() : ''
+        const nextPass = canUseWebCrypto() ? generateRoomPassword() : ''
         mp.draftRoom = nextRoom
         mp.draftPassword = nextPass
+        mp.draftPrivateTopic = false
         roomInput.value = nextRoom
         passInput.value = nextPass
+        syncPrivateTopicBtn()
         const cur = this.getSettings()
         this.callbacks.onUpdateSettings({
           ...cur,
           lastRoomName: nextRoom,
-          lastRoomPassword: nextPass
+          lastRoomPassword: nextPass,
+          lastPrivateTopic: false
         })
       })
       connectActions.appendChild(randomBtn)
@@ -1080,7 +1123,11 @@ export class GameUi {
         e.preventDefault()
         if (mp.connecting) return
         persistConnectSettings()
-        this.callbacks.onMpJoinRoom(mp.draftRoom.trim(), mp.draftPassword.trim())
+        const cleanPass = mp.draftPassword.trim()
+        const effectivePrivateTopic = Boolean(
+          canUseWebCrypto() && cleanPass.length > 0 && mp.draftPrivateTopic
+        )
+        this.callbacks.onMpJoinRoom(mp.draftRoom.trim(), cleanPass, effectivePrivateTopic)
       })
 
       screen.appendChild(form)
@@ -1137,12 +1184,17 @@ export class GameUi {
         `SIGNAL: ${snap.signalingState.toUpperCase()}`
       )
     )
+    const encBadgeText =
+      snap.signalingMode === 'tab'
+        ? 'LOCAL TABS'
+        : snap.encrypted && snap.privateTopic
+          ? 'E2E STEALTH'
+          : snap.encrypted
+            ? 'E2E ENCRYPTED'
+            : 'UNENCRYPTED'
+    const encBadgeOk = snap.signalingMode === 'tab' || snap.encrypted
     badges.appendChild(
-      el(
-        'span',
-        `nw-badge ${snap.encrypted ? 'nw-badge-ok' : 'nw-badge-warn'}`,
-        snap.encrypted ? 'E2E ENCRYPTED' : 'UNENCRYPTED'
-      )
+      el('span', `nw-badge ${encBadgeOk ? 'nw-badge-ok' : 'nw-badge-warn'}`, encBadgeText)
     )
     if (snap.turnStatus !== 'off') {
       const turnClass =

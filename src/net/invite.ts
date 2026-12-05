@@ -1,6 +1,6 @@
 /**
  * Invite link URL fragment codec (#c=<base64url JSON>), matching @dimchansky/meshpost playground.
- * Encodes `{ r, p?, m?, ws?, tu?, tk? }` in a single `#c=...` parameter and keeps backwards
+ * Encodes `{ r, p?, pt?, m?, ws?, tu?, tk? }` in a single `#c=...` parameter and keeps backwards
  * compatibility with legacy `#room=...&p=...&m=tab` fragments.
  */
 
@@ -14,6 +14,7 @@ export type RoomStepRateHz = 18
 export interface InviteParams {
   room: string
   password?: string
+  privateTopic?: boolean
   mode: SignalingMode
   wsUrl?: string
   turnUrl?: string
@@ -23,7 +24,7 @@ export interface InviteParams {
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
-export function canEncryptOverMqtt(): boolean {
+export function canUseWebCrypto(): boolean {
   return Boolean(globalThis.crypto?.subtle)
 }
 
@@ -98,8 +99,14 @@ function fromBase64Url(encoded: string): string {
 }
 
 export function encodeInviteHash(invite: InviteParams): string {
-  const payload: Record<string, string> = { r: invite.room }
-  if (invite.password) payload.p = invite.password
+  const payload: Record<string, string | number> = { r: invite.room }
+  const cleanPass = invite.password?.trim() || undefined
+  if (cleanPass) {
+    payload.p = cleanPass
+    if (invite.privateTopic && invite.mode !== 'tab') {
+      payload.pt = 1
+    }
+  }
   if (invite.mode === 'tab') payload.m = 'tab'
   if (invite.wsUrl && invite.mode !== 'tab') {
     const validWs = validateWsRelayUrl(invite.wsUrl)
@@ -140,6 +147,14 @@ export function parseInviteHash(hash: string): { invite: InviteParams | null; er
       if (parsed.p !== undefined && (typeof parsed.p !== 'string' || parsed.p.length > 64)) {
         return { invite: null, error: 'Invalid invite password.' }
       }
+      if (
+        parsed.pt !== undefined &&
+        parsed.pt !== 0 &&
+        parsed.pt !== 1 &&
+        typeof parsed.pt !== 'boolean'
+      ) {
+        return { invite: null, error: 'Invalid private topic flag in invite link.' }
+      }
       if (parsed.m !== undefined && parsed.m !== 'tab' && parsed.m !== 'mqtt') {
         return { invite: null, error: 'Invalid signaling mode in invite link.' }
       }
@@ -163,13 +178,19 @@ export function parseInviteHash(hash: string): { invite: InviteParams | null; er
         return { invite: null, error: 'Invalid TURN API key in invite link.' }
       }
       const mode: SignalingMode = parsed.m === 'tab' ? 'tab' : 'mqtt'
+      const password =
+        typeof parsed.p === 'string' && parsed.p.trim().length > 0 ? parsed.p.trim() : undefined
+      const privateTopic = Boolean(
+        (parsed.pt === 1 || parsed.pt === true) && password && mode !== 'tab'
+      )
       const turnUrl = typeof parsed.tu === 'string' && parsed.tu.length > 0 ? parsed.tu : undefined
       const turnKey =
         turnUrl && typeof parsed.tk === 'string' && parsed.tk.length > 0 ? parsed.tk : undefined
       return {
         invite: {
           room: parsed.r,
-          password: typeof parsed.p === 'string' && parsed.p.length > 0 ? parsed.p : undefined,
+          password,
+          ...(privateTopic ? { privateTopic: true } : {}),
           mode,
           ...(wsUrl && mode !== 'tab' ? { wsUrl } : {}),
           ...(turnUrl ? { turnUrl } : {}),
@@ -193,7 +214,7 @@ export function parseInviteHash(hash: string): { invite: InviteParams | null; er
     }
   }
 
-  const password = params.get('p') || undefined
+  const password = params.get('p')?.trim() || undefined
   const mode: SignalingMode = params.get('m') === 'tab' ? 'tab' : 'mqtt'
   return {
     invite: { room, password, mode },

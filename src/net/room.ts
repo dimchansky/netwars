@@ -42,7 +42,7 @@ import {
 } from '../core/multiplayer'
 import { PeerInterpolationManager, type SampledPeerState } from './jitter'
 import {
-  canEncryptOverMqtt,
+  canUseWebCrypto,
   type InviteParams,
   type RoomStepRateHz,
   type SignalingMode
@@ -97,6 +97,7 @@ export interface RoomUiSnapshot {
   signalingMode: SignalingMode
   signalingState: SignalingState
   encrypted: boolean
+  privateTopic: boolean
   turnStatus: 'off' | 'loading' | 'active' | 'fallback'
   turnMessage: string | null
   stepRateHz: RoomStepRateHz
@@ -176,6 +177,7 @@ export class NetWarsRoom {
   private turnStatus: RoomUiSnapshot['turnStatus'] = 'off'
   private turnMessage: string | null = null
   private encrypted = false
+  private privateTopic = false
   private notice: string | null = null
   private noticeCode: RoomErrorCode | null = null
 
@@ -260,7 +262,8 @@ export class NetWarsRoom {
     customWsRelayUrl?: string
   ): Promise<void> {
     if (this.left) return
-    if (this.invite.mode === 'mqtt' && this.invite.password && !canEncryptOverMqtt()) {
+    const rawPassword = this.invite.password?.trim() || undefined
+    if (this.invite.mode !== 'tab' && rawPassword && !canUseWebCrypto()) {
       throw new Error(
         'Encrypted invite links require HTTPS (or http://localhost). Open this page over HTTPS or leave the password blank.'
       )
@@ -293,17 +296,19 @@ export class NetWarsRoom {
       this.turnMessage = null
     }
 
-    const usePassword =
-      this.invite.mode === 'tab'
-        ? this.invite.password
-        : canEncryptOverMqtt()
-          ? this.invite.password
-          : undefined
-    this.encrypted = Boolean(usePassword)
+    const isTabMode = this.invite.mode === 'tab'
+    const usePassword = isTabMode
+      ? rawPassword
+      : canUseWebCrypto()
+        ? rawPassword
+        : undefined
+    this.encrypted = !isTabMode && Boolean(usePassword)
+    this.privateTopic = !isTabMode && Boolean(this.invite.privateTopic && usePassword)
 
     const { signaling, warning } = resolveNetWarsSignaling({
       mode: this.invite.mode,
       customWsUrl: customWsRelayUrl ?? this.invite.wsUrl,
+      privateTopic: this.privateTopic,
       WebSocket: this.deps?.WebSocket,
       injectedSignaling: this.deps?.signaling
     })
@@ -374,6 +379,20 @@ export class NetWarsRoom {
     this.onUpdate?.()
   }
 
+  private isPersistentNotice(): boolean {
+    return (
+      this.noticeCode === 'clock-skew' ||
+      this.noticeCode === 'decrypt-failed' ||
+      this.noticeCode === 'auth-failed'
+    )
+  }
+
+  private clearTransientNotice(): void {
+    if (this.isPersistentNotice()) return
+    this.notice = null
+    this.noticeCode = null
+  }
+
   claimSlot(slot: number): boolean {
     if (!this.slots || !this.discoveryReady) return false
     const seq = this.slots.claimLocal(slot, this.selfName)
@@ -381,8 +400,7 @@ export class NetWarsRoom {
     this.selfRole = 'player'
     this.selfSlot = slot
     this.selfScore = 0
-    this.notice = null
-    this.noticeCode = null
+    this.clearTransientNotice()
     this.ctrlCh?.send(encodeSlotClaim({ slot, claimSeq: seq, name: this.selfName }))
     this.broadcastHello()
     this.onUpdate?.()
@@ -397,8 +415,7 @@ export class NetWarsRoom {
     this.selfSlot = -1
     this.selfRole = 'spectator'
     this.selfScore = 0
-    this.notice = null
-    this.noticeCode = null
+    this.clearTransientNotice()
     this.broadcastHello()
     this.onUpdate?.()
   }
@@ -547,6 +564,7 @@ export class NetWarsRoom {
       signalingMode: this.invite.mode,
       signalingState: this.room?.signalingState ?? 'connecting',
       encrypted: this.encrypted,
+      privateTopic: this.privateTopic,
       turnStatus: this.turnStatus,
       turnMessage: this.turnMessage,
       stepRateHz: this.stepRateHz,
@@ -878,6 +896,9 @@ export class NetWarsRoom {
   }
 
   private handleRoomError(err: RoomError): void {
+    if (err.code === 'signaling-error' && this.isPersistentNotice()) {
+      return
+    }
     this.noticeCode = err.code
     this.notice = formatRoomError(err)
     this.onUpdate?.()

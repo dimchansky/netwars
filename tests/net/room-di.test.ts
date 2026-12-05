@@ -159,6 +159,76 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
     await flushAsync(8)
   })
 
+  it('retains clock-skew and decrypt-failed notices across online transitions and slot claims, and distinguishes m=tab vs stealth encryption flags', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const net = createLoopbackNetwork()
+    let capturedDiscovery: Parameters<typeof net.signaling>[0] | null = null
+
+    const roomStealth = new NetWarsRoom(
+      { room: 'stealth-room', mode: 'mqtt', password: 'secret', privateTopic: true },
+      'Cipher',
+      undefined,
+      {
+        RTCPeerConnection: net.RTCPeerConnection,
+        signaling: (disc) => {
+          capturedDiscovery = disc
+          return net.signaling(disc)
+        }
+      }
+    )
+
+    await roomStealth.connect()
+    await flushAsync(4)
+    await vi.advanceTimersByTimeAsync(360)
+
+    expect(roomStealth.getUiSnapshot().encrypted).toBe(true)
+    expect(roomStealth.getUiSnapshot().privateTopic).toBe(true)
+
+    // 1. Transient 'signaling-error' clears when status transitions offline -> online
+    capturedDiscovery!.status('offline', 'broker drop')
+    capturedDiscovery!.error?.('signaling-error', 'broker drop')
+    expect(roomStealth.getUiSnapshot().notice).toMatch(/Signaling error/i)
+    capturedDiscovery!.status('online')
+    expect(roomStealth.getUiSnapshot().notice).toBeNull()
+
+    // 2. 'clock-skew' persists across realistic publicSignaling flap (offline + signaling-error -> online) AND across claimSlot / startSpectating
+    capturedDiscovery!.error?.('clock-skew', 'skew > 60s')
+    expect(roomStealth.getUiSnapshot().notice).toMatch(/clock is out of sync/i)
+    capturedDiscovery!.status('offline', 'relay flap')
+    capturedDiscovery!.error?.('signaling-error', 'Public signaling disconnected')
+    expect(roomStealth.getUiSnapshot().notice).toMatch(/clock is out of sync/i)
+    capturedDiscovery!.status('online')
+    expect(roomStealth.getUiSnapshot().notice).toMatch(/clock is out of sync/i)
+    expect(roomStealth.claimSlot(0)).toBe(true)
+    expect(roomStealth.getUiSnapshot().notice).toMatch(/clock is out of sync/i)
+    roomStealth.startSpectating()
+    expect(roomStealth.getUiSnapshot().notice).toMatch(/clock is out of sync/i)
+
+    // 3. 'decrypt-failed' likewise survives publicSignaling flap + claimSlot
+    capturedDiscovery!.error?.('decrypt-failed', 'bad auth tag')
+    expect(roomStealth.getUiSnapshot().notice).toMatch(/check the room password/i)
+    capturedDiscovery!.status('offline', 'relay flap 2')
+    capturedDiscovery!.error?.('signaling-error', 'Public signaling disconnected')
+    capturedDiscovery!.status('online')
+    expect(roomStealth.getUiSnapshot().notice).toMatch(/check the room password/i)
+    expect(roomStealth.claimSlot(1)).toBe(true)
+    expect(roomStealth.getUiSnapshot().notice).toMatch(/check the room password/i)
+
+    roomStealth.leave()
+
+    // 4. Local m=tab mode never claims E2E encryption or privateTopic even when password is set
+    const roomTab = new NetWarsRoom(
+      { room: 'local-tab-room', mode: 'tab', password: 'secret', privateTopic: true },
+      'TabPilot',
+      undefined,
+      { RTCPeerConnection: net.RTCPeerConnection }
+    )
+    await roomTab.connect()
+    expect(roomTab.getUiSnapshot().encrypted).toBe(false)
+    expect(roomTab.getUiSnapshot().privateTopic).toBe(false)
+    roomTab.leave()
+  })
+
   it('excludes unused @dimchansky/meshpost subpaths (blob, manual) from the Rollup meshpost chunk', async () => {
     const output = await build({
       logLevel: 'silent',

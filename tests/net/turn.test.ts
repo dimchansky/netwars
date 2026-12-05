@@ -146,6 +146,59 @@ describe('net/invite URL fragment codec', () => {
     expect(parsedBad.invite).toBeNull()
     expect(parsedBad.error).toMatch(/Invalid Signaling WS URL/i)
   })
+
+  it('round-trips privateTopic (pt: 1) in #c=, trims whitespace passwords, and omits pt without password or in m=tab', () => {
+    const stealthUrl = buildInviteUrl('https://dimchansky.github.io/netwars/', {
+      room: 'stealth-01',
+      password: '  top-secret  ',
+      privateTopic: true,
+      mode: 'mqtt'
+    })
+    const parsedStealth = parseInviteHash(new URL(stealthUrl).hash)
+    expect(parsedStealth.error).toBeNull()
+    expect(parsedStealth.invite).toEqual({
+      room: 'stealth-01',
+      password: 'top-secret',
+      privateTopic: true,
+      mode: 'mqtt'
+    })
+
+    // Omit pt when password is empty/whitespace or mode === 'tab'
+    const noPassUrl = buildInviteUrl('https://dimchansky.github.io/netwars/', {
+      room: 'open-01',
+      password: '   ',
+      privateTopic: true,
+      mode: 'mqtt'
+    })
+    expect(parseInviteHash(new URL(noPassUrl).hash).invite).toEqual({
+      room: 'open-01',
+      password: undefined,
+      mode: 'mqtt'
+    })
+
+    const tabStealthUrl = buildInviteUrl('https://dimchansky.github.io/netwars/', {
+      room: 'tab-01',
+      password: 'secret',
+      privateTopic: true,
+      mode: 'tab'
+    })
+    expect(parseInviteHash(new URL(tabStealthUrl).hash).invite).toEqual({
+      room: 'tab-01',
+      password: 'secret',
+      mode: 'tab'
+    })
+
+    // Invalid pt value returns descriptive error
+    const badPt =
+      '#c=' +
+      btoa(JSON.stringify({ r: 'bad-pt', p: 'secret', pt: 'yes' }))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '')
+    const parsedBadPt = parseInviteHash(badPt)
+    expect(parsedBadPt.invite).toBeNull()
+    expect(parsedBadPt.error).toMatch(/Invalid private topic/i)
+  })
 })
 
 describe('@dimchansky/meshpost 0.4.1 subpath & constructor DI integration', () => {
@@ -409,6 +462,36 @@ describe('@dimchansky/meshpost 0.4.1 subpath & constructor DI integration', () =
       expect(hostedIdx).toBeGreaterThan(customIdx)
     } finally {
       sessionCustom.close()
+    }
+
+    // 4. privateTopic: true + password derives HKDF ?room=p_<privateId> WS shard
+    openedUrls.length = 0
+    const stealthHosted = resolveNetWarsSignaling({
+      mode: 'mqtt',
+      currentOrigin: HOSTED_ORIGIN,
+      privateTopic: true,
+      WebSocket: MockWebSocket
+    })
+    const sessionStealth = stealthHosted.signaling({
+      appId: 'netwars-206',
+      room: 'pool-stealth',
+      password: 'shared-secret-password',
+      self: '00000000-0000-4000-8000-000000000013',
+      status: () => {},
+      error: () => {},
+      roster: () => {},
+      receive: () => {}
+    })
+    try {
+      await vi.waitFor(() => {
+        expect(
+          openedUrls.some((u) =>
+            u.startsWith('wss://meshpost-ws-relay.dimchansky.workers.dev/ws?room=p_')
+          )
+        ).toBe(true)
+      })
+    } finally {
+      sessionStealth.close()
     }
   })
 })

@@ -40,6 +40,7 @@ export interface UserSettings {
   // Phase 8: Persisted multiplayer lobby room preferences
   lastRoomName: string
   lastRoomPassword: string
+  lastPrivateTopic: boolean
   // Phase 4: Mobile touch & gyroscope controls
   touchControlsMode: TouchControlsMode
   touchHandedness: TouchHandedness
@@ -71,6 +72,7 @@ export function defaultSettings(): UserSettings {
     turnAccessKey: '',
     lastRoomName: '',
     lastRoomPassword: '',
+    lastPrivateTopic: false,
     touchControlsMode: 'auto',
     touchHandedness: 'left_stick',
     touchSensitivity: 1.0,
@@ -142,6 +144,10 @@ export function loadSettings(): UserSettings {
       defaults.keyBindings,
       defaults.voiceKeyCodes
     )
+    const lastRoomPassword =
+      typeof parsed.lastRoomPassword === 'string'
+        ? parsed.lastRoomPassword.trim().slice(0, 64)
+        : ''
     return {
       controlMode:
         parsed.controlMode === 'keyboard' ||
@@ -179,10 +185,8 @@ export function loadSettings(): UserSettings {
         typeof parsed.lastRoomName === 'string' && isValidRoomName(parsed.lastRoomName.trim())
           ? parsed.lastRoomName.trim()
           : '',
-      lastRoomPassword:
-        typeof parsed.lastRoomPassword === 'string'
-          ? parsed.lastRoomPassword.trim().slice(0, 64)
-          : '',
+      lastRoomPassword,
+      lastPrivateTopic: Boolean(parsed.lastPrivateTopic === true && lastRoomPassword.length > 0),
       touchControlsMode:
         parsed.touchControlsMode === 'on' || parsed.touchControlsMode === 'off'
           ? parsed.touchControlsMode

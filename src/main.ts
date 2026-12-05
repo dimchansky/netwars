@@ -21,7 +21,7 @@ import { MouseInput } from './input/mouse'
 import { TouchControls } from './input/touch'
 import {
   buildInviteUrl,
-  canEncryptOverMqtt,
+  canUseWebCrypto,
   generateRoomName,
   generateRoomPassword,
   isValidRoomName,
@@ -146,9 +146,14 @@ function openMultiplayerSetup(prefill?: InviteParams, initialError?: string): vo
     ? (prefill.password ?? '')
     : hasSavedRoom
       ? settings.lastRoomPassword
-      : canEncryptOverMqtt()
+      : canUseWebCrypto()
         ? generateRoomPassword()
         : ''
+  const draftPrivateTopic = Boolean(
+    canUseWebCrypto() &&
+      draftPassword.trim().length > 0 &&
+      (prefill ? Boolean(prefill.privateTopic) : hasSavedRoom ? settings.lastPrivateTopic : false)
+  )
   mpUi = {
     view: 'lobby',
     snapshot: null,
@@ -156,7 +161,8 @@ function openMultiplayerSetup(prefill?: InviteParams, initialError?: string): vo
     error: initialError ?? null,
     inviteUrl: '',
     draftRoom,
-    draftPassword
+    draftPassword,
+    draftPrivateTopic
   }
   syncCaptureState()
   ui.render()
@@ -190,11 +196,15 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     invite.mode === 'tab' ? undefined : invite.wsUrl || settings.wsRelayUrl || undefined
   const validWsUrl = rawWsUrl ? (validateWsRelayUrl(rawWsUrl) ?? undefined) : undefined
   const cleanPassword = invite.password?.trim().slice(0, 64) || undefined
+  const effectivePrivateTopic = Boolean(
+    invite.privateTopic && cleanPassword && invite.mode !== 'tab' && canUseWebCrypto()
+  )
 
   const normalizedInvite: InviteParams = {
     room: invite.room,
     mode: invite.mode,
     ...(cleanPassword ? { password: cleanPassword } : {}),
+    ...(effectivePrivateTopic ? { privateTopic: true } : {}),
     ...(validWsUrl ? { wsUrl: validWsUrl } : {}),
     ...(effectiveTurnUrl ? { turnUrl: effectiveTurnUrl } : {}),
     ...(effectiveTurnKey ? { turnKey: effectiveTurnKey } : {})
@@ -207,7 +217,8 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     error: noticeOverride ?? null,
     inviteUrl: buildInviteUrl(window.location.href, normalizedInvite),
     draftRoom: normalizedInvite.room,
-    draftPassword: normalizedInvite.password ?? ''
+    draftPassword: normalizedInvite.password ?? '',
+    draftPrivateTopic: effectivePrivateTopic
   }
   syncCaptureState()
   ui.render()
@@ -267,15 +278,17 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     mpUi.connecting = false
     mpUi.snapshot = room.getUiSnapshot()
     mpUi.inviteUrl = buildInviteUrl(window.location.href, room.invite)
-    // Remember last connected room/password for subsequent visits
+    // Remember last connected room/password/privateTopic for subsequent visits
     if (
       settings.lastRoomName !== normalizedInvite.room ||
-      settings.lastRoomPassword !== (normalizedInvite.password ?? '')
+      settings.lastRoomPassword !== (normalizedInvite.password ?? '') ||
+      settings.lastPrivateTopic !== effectivePrivateTopic
     ) {
       settings = {
         ...settings,
         lastRoomName: normalizedInvite.room,
-        lastRoomPassword: normalizedInvite.password ?? ''
+        lastRoomPassword: normalizedInvite.password ?? '',
+        lastPrivateTopic: effectivePrivateTopic
       }
       saveSettings(settings)
     }
@@ -454,12 +467,13 @@ const ui = new GameUi(
         audio.unlock()
       }
     },
-    onMpJoinRoom(roomName: string, password: string) {
+    onMpJoinRoom(roomName: string, password: string, privateTopic: boolean) {
       audio.unlock()
       void joinMultiplayerRoom({
         room: roomName,
         mode: 'mqtt',
-        ...(password ? { password } : {})
+        ...(password ? { password } : {}),
+        ...(password && privateTopic ? { privateTopic: true } : {})
       })
     },
     onMpLeaveRoom() {

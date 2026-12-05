@@ -384,35 +384,73 @@ test.describe('Mobile UX & Touch Controls', () => {
     await toggleBtn.click()
     await expect(passInput).toHaveAttribute('type', 'password')
 
-    // 3. Enter custom room + password, join, leave, re-open -> remembered
+    // 3. Enter custom room + password, enable Private Topic (Stealth), join, leave, re-open -> remembered
+    const privateToggle = page.getByTestId('mp-private-topic-toggle')
+    await expect(privateToggle).toBeEnabled()
+    await expect(privateToggle).toHaveAttribute('aria-pressed', 'false')
     await roomInput.fill('custom-lobby-42')
     await passInput.fill('secret-123')
+    await privateToggle.click()
+    await expect(privateToggle).toHaveAttribute('aria-pressed', 'true')
+    await expect(privateToggle).toHaveText('On — Stealth Topic')
     await page.getByTestId('mp-join-btn').click()
     await expect(page.getByText('ROOM: custom-lobby-42')).toBeVisible({ timeout: 5_000 })
+    await expect(page.getByText('E2E STEALTH')).toBeVisible()
     await expect(page.getByTestId('mp-mic-btn')).toHaveText('Mic: OFF')
 
     await page.getByTestId('mp-leave-btn').click()
     await page.getByTestId('btn-multiplayer').click()
     await expect(page.getByTestId('mp-room-input')).toHaveValue('custom-lobby-42')
     await expect(page.getByTestId('mp-password-input')).toHaveValue('secret-123')
+    await expect(page.getByTestId('mp-private-topic-toggle')).toHaveAttribute('aria-pressed', 'true')
 
-    // 4. Clearing password explicitly and joining keeps it empty on next visit
+    // Clearing and re-typing password restores in-memory 'On — Stealth Topic' selection
     await page.getByTestId('mp-password-input').fill('')
+    await expect(page.getByTestId('mp-private-topic-toggle')).toBeDisabled()
+    await expect(page.getByTestId('mp-private-topic-toggle')).toHaveAttribute('aria-pressed', 'false')
+    await page.getByTestId('mp-password-input').fill('secret-123')
+    await expect(page.getByTestId('mp-private-topic-toggle')).toBeEnabled()
+    await expect(page.getByTestId('mp-private-topic-toggle')).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('mp-private-topic-toggle')).toHaveText('On — Stealth Topic')
+
+    // Toggling Private Topic OFF without changing room/password also persists across rejoin
+    await page.getByTestId('mp-private-topic-toggle').click()
+    await expect(page.getByTestId('mp-private-topic-toggle')).toHaveAttribute('aria-pressed', 'false')
+    await page.getByTestId('mp-join-btn').click()
+    await expect(page.getByText('E2E ENCRYPTED')).toBeVisible({ timeout: 5_000 })
+    await page.getByTestId('mp-leave-btn').click()
+    await page.getByTestId('btn-multiplayer').click()
+    await expect(page.getByTestId('mp-private-topic-toggle')).toHaveAttribute('aria-pressed', 'false')
+
+    // 4. Clearing password disables Private Topic toggle and keeps password empty on next visit
+    await page.getByTestId('mp-password-input').fill('')
+    await expect(page.getByTestId('mp-private-topic-toggle')).toBeDisabled()
+    await expect(page.getByTestId('mp-private-topic-toggle')).toHaveAttribute('aria-pressed', 'false')
+    await expect(page.getByTestId('mp-private-topic-toggle')).toHaveText('Off (Requires password)')
     await page.getByTestId('mp-join-btn').click()
     await expect(page.getByText('ROOM: custom-lobby-42')).toBeVisible({ timeout: 5_000 })
+    await expect(page.getByText('UNENCRYPTED')).toBeVisible()
     await expect(page.getByTestId('mp-mic-btn')).toHaveText('Mic: OFF')
     await page.getByTestId('mp-leave-btn').click()
     await page.getByTestId('btn-multiplayer').click()
     await expect(page.getByTestId('mp-room-input')).toHaveValue('custom-lobby-42')
     await expect(page.getByTestId('mp-password-input')).toHaveValue('')
 
-    // 5. NEW RANDOM ROOM generates a fresh room + password
+    // 5. NEW RANDOM ROOM generates a fresh room + password with Standard topic
     await page.getByTestId('mp-random-room-btn').click()
     const randomRoom = await page.getByTestId('mp-room-input').inputValue()
     const randomPass = await page.getByTestId('mp-password-input').inputValue()
     expect(randomRoom).toMatch(/^arena-[0-9a-f]{8}$/)
     expect(randomRoom).not.toBe('custom-lobby-42')
     expect(randomPass.length).toBeGreaterThan(0)
+    await expect(page.getByTestId('mp-private-topic-toggle')).toBeEnabled()
+    await expect(page.getByTestId('mp-private-topic-toggle')).toHaveAttribute('aria-pressed', 'false')
+
+    // 6. Landscape 844x390: Connect Form with Private Topic keeps JOIN ROOM inside 390px height
+    await page.setViewportSize({ width: 844, height: 390 })
+    const joinBox = await page.getByTestId('mp-join-btn').boundingBox()
+    expect(joinBox).not.toBeNull()
+    expect(joinBox!.y + joinBox!.height).toBeLessThanOrEqual(390)
 
     await context.close()
   })
