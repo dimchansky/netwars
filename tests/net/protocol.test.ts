@@ -2,22 +2,15 @@ import { describe, expect, it } from 'vitest'
 import {
   decodeReliable,
   decodeUnreliable,
-  encodeAway,
-  encodeHello,
   encodeHit,
   encodePingPong,
   encodeSat,
-  encodeSlotClaim,
-  encodeSlotRelease,
   encodeState,
-  MSG_AWAY,
-  MSG_HELLO,
+  isPilotPresence,
   MSG_HIT,
   MSG_PING,
   MSG_PONG,
   MSG_SAT,
-  MSG_SLOT_CLAIM,
-  MSG_SLOT_RELEASE,
   MSG_STATE,
   PROTO_VERSION
 } from '../../src/net/protocol'
@@ -101,38 +94,96 @@ describe('net/protocol binary codecs', () => {
     expect(dPong).toEqual({ type: MSG_PONG, seq: 55, sentMs: 987654.25 })
   })
 
-  it('round-trips all reliable control & combat messages', () => {
-    const hello = decodeReliable(
-      encodeHello({
-        protoVersion: PROTO_VERSION,
-        stepRateHz: 70,
+  it('validates PilotPresence schemas strictly and rejects malformed payloads', () => {
+    expect(PROTO_VERSION).toBe(2)
+    expect(
+      isPilotPresence({
+        v: 2,
+        hz: 18,
+        name: 'Maverick',
         role: 'player',
-        slot: 1,
+        slot: 2,
         claimSeq: 9,
-        away: true,
-        name: 'Maverick'
+        away: false
       })
-    )
-    expect(hello).toEqual({
-      type: MSG_HELLO,
-      protoVersion: PROTO_VERSION,
-      stepRateHz: 70,
-      role: 'player',
-      slot: 1,
-      claimSeq: 9,
-      away: true,
-      name: 'Maverick'
-    })
+    ).toBe(true)
+    expect(
+      isPilotPresence({
+        v: 2,
+        hz: 18,
+        name: 'Observer',
+        role: 'spectator',
+        slot: -1,
+        claimSeq: 0,
+        away: true
+      })
+    ).toBe(true)
+    expect(
+      isPilotPresence({
+        v: 2,
+        hz: 18,
+        name: 'Lobbyist',
+        role: 'lobby',
+        slot: -1,
+        claimSeq: 0xffff_ffff,
+        away: false
+      })
+    ).toBe(true)
 
-    const claim = decodeReliable(encodeSlotClaim({ slot: 3, claimSeq: 12, name: 'Viper' }))
-    expect(claim).toEqual({ type: MSG_SLOT_CLAIM, slot: 3, claimSeq: 12, name: 'Viper' })
+    // Reject invalid shapes & bounds
+    expect(isPilotPresence(null)).toBe(false)
+    expect(isPilotPresence([])).toBe(false)
+    expect(
+      isPilotPresence({ v: 0, hz: 18, name: 'A', role: 'lobby', slot: -1, claimSeq: 0, away: false })
+    ).toBe(false)
+    expect(
+      isPilotPresence({ v: 2, hz: 256, name: 'A', role: 'lobby', slot: -1, claimSeq: 0, away: false })
+    ).toBe(false)
+    expect(
+      isPilotPresence({ v: 2, hz: 18, name: '   ', role: 'lobby', slot: -1, claimSeq: 0, away: false })
+    ).toBe(false)
+    expect(
+      isPilotPresence({
+        v: 2,
+        hz: 18,
+        name: '12345678901234567',
+        role: 'lobby',
+        slot: -1,
+        claimSeq: 0,
+        away: false
+      })
+    ).toBe(false)
+    // Role/slot mismatch
+    expect(
+      isPilotPresence({ v: 2, hz: 18, name: 'A', role: 'player', slot: -1, claimSeq: 1, away: false })
+    ).toBe(false)
+    expect(
+      isPilotPresence({ v: 2, hz: 18, name: 'A', role: 'player', slot: 4, claimSeq: 1, away: false })
+    ).toBe(false)
+    expect(
+      isPilotPresence({ v: 2, hz: 18, name: 'A', role: 'lobby', slot: 0, claimSeq: 1, away: false })
+    ).toBe(false)
+    // claimSeq uint32 bounds & away boolean
+    expect(
+      isPilotPresence({
+        v: 2,
+        hz: 18,
+        name: 'A',
+        role: 'lobby',
+        slot: -1,
+        claimSeq: 0x1_0000_0000,
+        away: false
+      })
+    ).toBe(false)
+    expect(
+      isPilotPresence({ v: 2, hz: 18, name: 'A', role: 'lobby', slot: -1, claimSeq: -1, away: false })
+    ).toBe(false)
+    expect(
+      isPilotPresence({ v: 2, hz: 18, name: 'A', role: 'lobby', slot: -1, claimSeq: 0, away: 1 })
+    ).toBe(false)
+  })
 
-    const rel = decodeReliable(encodeSlotRelease(3))
-    expect(rel).toEqual({ type: MSG_SLOT_RELEASE, slot: 3 })
-
-    const away = decodeReliable(encodeAway(true))
-    expect(away).toEqual({ type: MSG_AWAY, away: true })
-
+  it('round-trips reliable combat messages (MSG_HIT, MSG_SAT)', () => {
     const victimUuid = '550e8400-e29b-41d4-a716-446655440000'
     const ownerUuid = '6ba7b810-9dad-11d1-80b4-00c04fd430c8'
 
@@ -178,7 +229,6 @@ describe('net/protocol binary codecs', () => {
     expect(decodeUnreliable(new Uint8Array([MSG_STATE, 0, 0]))).toBeNull()
     expect(decodeUnreliable(new Uint8Array([MSG_PING, 1, 2]))).toBeNull()
     expect(decodeReliable(new Uint8Array(0))).toBeNull()
-    expect(decodeReliable(new Uint8Array([MSG_HELLO, 1]))).toBeNull()
     expect(decodeReliable(new Uint8Array([MSG_HIT, 1, 2]))).toBeNull()
     expect(decodeReliable(new Uint8Array([0xff, 1, 2, 3]))).toBeNull()
 
@@ -206,11 +256,5 @@ describe('net/protocol binary codecs', () => {
     const badFloat = new Uint8Array(valid)
     new DataView(badFloat.buffer).setFloat64(14, Number.NaN, true)
     expect(decodeUnreliable(badFloat)).toBeNull()
-
-    // Reject oversized nameLen (> 32) in MSG_HELLO
-    const badHello = new Uint8Array(64)
-    badHello[0] = MSG_HELLO
-    badHello[10] = 40
-    expect(decodeReliable(badHello)).toBeNull()
   })
 })

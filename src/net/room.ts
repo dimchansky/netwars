@@ -2,15 +2,15 @@
  * Serverless P2P room adapter built on @dimchansky/meshpost (ADR-005).
  *
  * - Supports up to 32 peers (4 active players + up to 28 spectators/lobby visitors).
- * - Uses two named channels: `nw-state` (unreliable) and `nw-ctrl` (reliable).
+ * - Uses `nw-presence` (reliable PeerState<PilotPresence>), `nw-state` (unreliable),
+ *   and `nw-ctrl` (reliable combat events).
  * - Lamport logical clock + lexicographical peerId tie-break via SlotRegistry.
- * - Prioritized STATE cadence (full rate to players, 1/3 to spectators at 70 Hz, 0 to lobby)
- *   + meshpost busy/onDrain + periodic getStats() adaptive throttling.
- * - Reliable AWAY notifications, 1000 ms unreliable PING/PONG, 4000 ms liveness timeout,
- *   and clean Lobby return on >5s hidden-tab or bfcache reconnect.
+ * - Prioritized STATE cadence + meshpost busy/onDrain + periodic getStats() adaptive throttling.
+ * - Automatic PeerState away/slot/name hydration, 1000 ms unreliable PING/PONG, 4000 ms liveness
+ *   timeout, and clean Lobby return on >5s hidden-tab or bfcache reconnect.
  */
 
-import { createChannel, type Channel } from '@dimchansky/meshpost/channel'
+import { createChannel, jsonCodec, type Channel } from '@dimchansky/meshpost/channel'
 import type { PeerIdentity } from '@dimchansky/meshpost/identity'
 import {
   joinRoom,
@@ -25,6 +25,7 @@ import type {
   SignalingState,
   WebSocketConstructor
 } from '@dimchansky/meshpost/signaling'
+import { createPeerState, type PeerState } from '@dimchansky/meshpost/state'
 import { fetchTurnCredentials } from '@dimchansky/meshpost/turn'
 import {
   createVoice,
@@ -54,25 +55,19 @@ import { resolveNetWarsSignaling } from './signaling'
 import {
   decodeReliable,
   decodeUnreliable,
-  encodeAway,
-  encodeHello,
   encodeHit,
   encodePingPong,
   encodeSat,
-  encodeSlotClaim,
-  encodeSlotRelease,
   encodeState,
-  MSG_AWAY,
-  MSG_HELLO,
+  isPilotPresence,
   MSG_HIT,
   MSG_PING,
   MSG_PONG,
   MSG_SAT,
-  MSG_SLOT_CLAIM,
-  MSG_SLOT_RELEASE,
   MSG_STATE,
   PROTO_VERSION,
   type PeerRole,
+  type PilotPresence,
   type WireActiveShot
 } from './protocol'
 import { SlotRegistry, type SlotHolder } from './slots'
@@ -83,6 +78,7 @@ export interface PeerInfo {
   name: string
   role: PeerRole
   slot: number
+  lastClaimSeq: number
   away: boolean
   silent: boolean
   compatible: boolean
@@ -165,6 +161,7 @@ export class NetWarsRoom {
   private room: Room | null = null
   private stateCh: Channel | null = null
   private ctrlCh: Channel | null = null
+  private presence: PeerState<PilotPresence> | null = null
   private slots: SlotRegistry | null = null
   private readonly peers = new Map<string, PeerInfo>()
   private readonly hydratedPeers = new Set<string>()
@@ -376,7 +373,7 @@ export class NetWarsRoom {
     this.room = room
     this.slots = new SlotRegistry(room.id)
     if (this.pendingReload) {
-      this.slots.observeClock(Math.min(0xffff_fffe, this.pendingReload.clock + 16))
+      this.slots.observeClock(this.pendingReload.clock)
     }
     this.stateCh = createChannel(room, 'nw-state', { delivery: 'unreliable' })
     this.ctrlCh = createChannel(room, 'nw-ctrl', { delivery: 'reliable' })
@@ -402,6 +399,17 @@ export class NetWarsRoom {
       }
     }, listen)
     room.onError((err) => this.handleRoomError(err), listen)
+
+    // Instantiate PeerState strictly after room.onPeerJoin / onPeerLeave so peer bookkeeping
+    // runs before hydration sends and teardown runs before PeerState removal notifications.
+    this.presence = createPeerState<PilotPresence>(room, 'nw-presence', {
+      delivery: 'reliable',
+      codec: jsonCodec(isPilotPresence),
+      coalesce: true,
+      initial: this.buildSelfPresence()
+    })
+    this.presence.onChange((peerId, next) => this.handlePresenceChange(peerId, next), listen)
+
     this.voice.onChange(() => {
       if (!this.left) this.onVoiceUpdate?.()
     }, listen)
@@ -432,7 +440,7 @@ export class NetWarsRoom {
   setPlayerName(name: string): void {
     this.selfName = name.trim().slice(0, 16) || 'Pilot'
     this.slots?.updateHolderName(this.selfPeerId, this.selfName)
-    this.broadcastHello()
+    this.syncSelfPresence()
     this.onUpdate?.()
   }
 
@@ -486,6 +494,9 @@ export class NetWarsRoom {
     const reload = this.pendingReload
     this.pendingReload = null
     if (reload?.role === 'player') {
+      // Advance local Lamport clock by +16 strictly at auto-reclaim time so initial
+      // Lobby hydration never inflates live peers' clocks while they claim during discovery.
+      this.slots?.observeClock(Math.min(0xffff_fffe, reload.clock + 16))
       if (this.slots?.getSlot(reload.slot) === null && this.claimSlot(reload.slot)) {
         if (!this.isPersistentNotice()) {
           this.noticeCode = null
@@ -515,28 +526,25 @@ export class NetWarsRoom {
     this.selfSlot = slot
     this.selfScore = 0
     this.clearTransientNotice()
-    this.ctrlCh?.send(encodeSlotClaim({ slot, claimSeq: seq, name: this.selfName }))
-    this.broadcastHello()
+    this.syncSelfPresence()
     this.onUpdate?.()
     return true
   }
 
   startSpectating(): void {
     if (this.selfSlot >= 0 && this.slots) {
-      this.ctrlCh?.send(encodeSlotRelease(this.selfSlot))
       this.slots.releaseSlot(this.selfPeerId, this.selfSlot)
     }
     this.selfSlot = -1
     this.selfRole = 'spectator'
     this.selfScore = 0
     this.clearTransientNotice()
-    this.broadcastHello()
+    this.syncSelfPresence()
     this.onUpdate?.()
   }
 
   releaseToLobby(): void {
     if (this.selfSlot >= 0 && this.slots) {
-      this.ctrlCh?.send(encodeSlotRelease(this.selfSlot))
       this.slots.releaseSlot(this.selfPeerId, this.selfSlot)
     }
     this.selfSlot = -1
@@ -545,7 +553,7 @@ export class NetWarsRoom {
     this.selfAway = false
     this.activeWorld = null
     this.interp.clear()
-    this.broadcastHello()
+    this.syncSelfPresence()
     this.onUpdate?.()
   }
 
@@ -561,8 +569,7 @@ export class NetWarsRoom {
         this.activeWorld.player.statusOut = 0
       }
     }
-    this.ctrlCh?.send(encodeAway(away))
-    this.broadcastHello()
+    this.syncSelfPresence()
   }
 
   drainIncomingEvents(): { hits: IncomingHitEvent[]; sats: IncomingSatEvent[] } {
@@ -709,6 +716,8 @@ export class NetWarsRoom {
     this.pendingReload = null
     this.sessionAbort?.abort()
     this.sessionAbort = null
+    this.presence?.close()
+    this.presence = null
     this.voice = null
     this.room?.leave()
     this.room = null
@@ -784,19 +793,31 @@ export class NetWarsRoom {
     return out
   }
 
-  private broadcastHello(toPeerId?: string): void {
-    if (!this.ctrlCh || !this.slots) return
-    const holder = this.selfSlot >= 0 ? this.slots.getSlot(this.selfSlot) : null
-    const bytes = encodeHello({
-      protoVersion: PROTO_VERSION,
-      stepRateHz: this.stepRateHz,
-      role: this.selfRole,
-      slot: this.selfSlot,
-      claimSeq: holder?.claimSeq ?? this.slots.clock,
-      away: this.selfAway,
-      name: this.selfName
-    })
-    this.ctrlCh.send(bytes, toPeerId ? { to: toPeerId } : undefined)
+  private buildSelfPresence(): PilotPresence {
+    const isPlayer = this.selfRole === 'player' && this.selfSlot >= 0 && this.selfSlot <= 3
+    const holder = isPlayer ? this.slots?.getSlot(this.selfSlot) : null
+    return {
+      v: PROTO_VERSION,
+      hz: this.stepRateHz,
+      name: this.selfName,
+      role: isPlayer ? 'player' : this.selfRole === 'spectator' ? 'spectator' : 'lobby',
+      slot: isPlayer ? this.selfSlot : -1,
+      claimSeq: holder?.claimSeq ?? this.slots?.clock ?? 0,
+      away: this.selfAway
+    }
+  }
+
+  private syncSelfPresence(): void {
+    if (this.left || !this.presence || !this.slots) return
+    this.presence.set(this.buildSelfPresence())
+  }
+
+  private clearPeerSlotFromWorld(peerId: string, slot: number): void {
+    if (!this.activeWorld || slot < 0 || slot > 3) return
+    if (this.activeWorld.peers[slot]?.peerId === peerId) {
+      this.activeWorld.peers[slot] = null
+    }
+    delete this.activeWorld.collectedPeerSats[peerId]
   }
 
   private handlePeerJoin(peerId: string): void {
@@ -807,6 +828,7 @@ export class NetWarsRoom {
       name: peerId.slice(0, 6),
       role: 'lobby',
       slot: -1,
+      lastClaimSeq: 0,
       away: false,
       silent: false,
       compatible: true,
@@ -818,7 +840,6 @@ export class NetWarsRoom {
       lastScore: 0,
       sendDivider: 1
     })
-    this.broadcastHello(peerId)
     this.onUpdate?.()
   }
 
@@ -845,6 +866,119 @@ export class NetWarsRoom {
     this.onUpdate?.()
   }
 
+  private handlePresenceChange(peerId: string, next: PilotPresence | undefined): void {
+    // Guard against PeerState's onPeerLeave removal callback resurrecting a departed peer.
+    if (this.left || !this.room?.peers.includes(peerId)) return
+    const peer = this.peers.get(peerId)
+    if (!peer) return
+
+    peer.lastHeardMs = performance.now()
+    peer.silent = false
+    const prevSlot = peer.slot
+
+    if (!next) {
+      this.slots?.releasePeer(peerId)
+      this.interp.removePeer(peerId)
+      this.clearPeerSlotFromWorld(peerId, prevSlot)
+      peer.role = 'lobby'
+      peer.slot = -1
+      peer.away = false
+      peer.lastClaimSeq = 0
+      peer.lastScore = 0
+      peer.lastStateStep = 0
+      this.onUpdate?.()
+      return
+    }
+
+    this.hydratedPeers.add(peerId)
+    peer.name = next.name.trim().slice(0, 16) || peer.name
+    peer.away = next.away
+
+    if (next.v !== PROTO_VERSION || next.hz !== this.stepRateHz) {
+      peer.compatible = false
+      peer.incompatibleReason =
+        next.v !== PROTO_VERSION
+          ? `Protocol v${next.v} mismatch`
+          : `Step rate ${next.hz}Hz ≠ ${this.stepRateHz}Hz`
+      peer.role = 'lobby'
+      peer.slot = -1
+      peer.lastClaimSeq = 0
+      peer.lastScore = 0
+      peer.lastStateStep = 0
+      this.slots?.releasePeer(peerId)
+      this.interp.removePeer(peerId)
+      this.clearPeerSlotFromWorld(peerId, prevSlot)
+      this.tryResolveDiscoveryReady(false)
+      this.onUpdate?.()
+      return
+    }
+
+    peer.compatible = true
+    peer.incompatibleReason = null
+
+    if (next.role === 'player' && next.slot >= 0 && next.slot <= 3 && this.slots) {
+      const prevHolder = this.slots.getSlot(next.slot)
+      const res = this.slots.applyRemoteClaim(
+        peerId,
+        next.slot,
+        next.claimSeq,
+        peer.name,
+        peer.userId
+      )
+      if (res.winnerPeerId === peerId) {
+        if (prevHolder && prevHolder.peerId !== peerId && prevHolder.peerId !== this.selfPeerId) {
+          const evictedPeer = this.peers.get(prevHolder.peerId)
+          if (evictedPeer) {
+            evictedPeer.role = 'lobby'
+            evictedPeer.slot = -1
+            evictedPeer.away = false
+            evictedPeer.lastClaimSeq = 0
+            evictedPeer.lastScore = 0
+            evictedPeer.lastStateStep = 0
+          }
+          this.interp.removePeer(prevHolder.peerId)
+          this.clearPeerSlotFromWorld(prevHolder.peerId, next.slot)
+        }
+
+        const tenureChanged = peer.slot !== next.slot || peer.lastClaimSeq !== next.claimSeq
+        if (tenureChanged) {
+          this.clearPeerSlotFromWorld(peerId, prevSlot)
+          peer.lastScore = 0
+          peer.lastStateStep = 0
+          this.interp.removePeer(peerId)
+        }
+        peer.role = 'player'
+        peer.slot = next.slot
+        peer.lastClaimSeq = next.claimSeq
+        this.slots.updateHolderName(peerId, peer.name)
+      } else {
+        this.clearPeerSlotFromWorld(peerId, prevSlot)
+        peer.role = 'lobby'
+        peer.slot = -1
+        peer.lastClaimSeq = 0
+        peer.lastScore = 0
+        peer.lastStateStep = 0
+        this.interp.removePeer(peerId)
+      }
+      if (res.selfEvicted) {
+        this.handleSelfEvicted(next.slot, peer.name)
+      }
+    } else {
+      this.clearPeerSlotFromWorld(peerId, prevSlot)
+      peer.role = next.role === 'spectator' ? 'spectator' : 'lobby'
+      peer.slot = -1
+      peer.lastClaimSeq = 0
+      peer.lastScore = 0
+      peer.lastStateStep = 0
+      this.interp.removePeer(peerId)
+      this.slots?.observeClock(next.claimSeq)
+      this.slots?.releasePeer(peerId)
+    }
+
+    this.tryResolveDiscoveryReady(false)
+    this.onUpdate?.()
+  }
+
   private handleReliable(from: string, bytes: Uint8Array): void {
     const msg = decodeReliable(bytes)
     if (!msg) return
@@ -854,118 +988,6 @@ export class NetWarsRoom {
     peer.silent = false
 
     switch (msg.type) {
-      case MSG_HELLO: {
-        this.hydratedPeers.add(from)
-        peer.name = msg.name || peer.name
-        peer.away = msg.away
-
-        if (msg.protoVersion !== PROTO_VERSION) {
-          peer.compatible = false
-          peer.incompatibleReason = `Protocol v${msg.protoVersion} mismatch`
-          this.tryResolveDiscoveryReady(false)
-          this.onUpdate?.()
-          return
-        }
-
-        if (msg.stepRateHz !== this.stepRateHz) {
-          peer.compatible = false
-          peer.incompatibleReason = `Step rate ${msg.stepRateHz}Hz ≠ ${this.stepRateHz}Hz`
-          this.tryResolveDiscoveryReady(false)
-          this.onUpdate?.()
-          return
-        }
-
-        peer.compatible = true
-        peer.incompatibleReason = null
-
-        // Never grant player role/slot unless Lamport slot arbitration agrees
-        if (msg.role === 'player' && msg.slot >= 0 && msg.slot <= 3 && this.slots) {
-          const res = this.slots.applyRemoteClaim(
-            from,
-            msg.slot,
-            msg.claimSeq,
-            peer.name,
-            peer.userId
-          )
-          if (res.winnerPeerId === from) {
-            if (peer.slot !== msg.slot) {
-              peer.lastScore = 0
-              peer.lastStateStep = 0
-              this.interp.removePeer(from)
-            }
-            peer.role = 'player'
-            peer.slot = msg.slot
-            this.slots.updateHolderName(from, peer.name)
-          } else {
-            peer.role = 'lobby'
-            peer.slot = -1
-            peer.lastScore = 0
-            peer.lastStateStep = 0
-            this.interp.removePeer(from)
-          }
-          if (res.selfEvicted) {
-            this.handleSelfEvicted(msg.slot, peer.name)
-          }
-        } else {
-          peer.role = msg.role === 'spectator' ? 'spectator' : 'lobby'
-          peer.slot = -1
-          peer.lastScore = 0
-          peer.lastStateStep = 0
-          this.interp.removePeer(from)
-          this.slots?.observeClock(msg.claimSeq)
-          this.slots?.releasePeer(from)
-        }
-        this.tryResolveDiscoveryReady(false)
-        this.onUpdate?.()
-        break
-      }
-
-      case MSG_SLOT_CLAIM: {
-        if (!peer.compatible || !this.slots) return
-        peer.name = msg.name || peer.name
-        const res = this.slots.applyRemoteClaim(
-          from,
-          msg.slot,
-          msg.claimSeq,
-          peer.name,
-          peer.userId
-        )
-        if (res.winnerPeerId === from) {
-          peer.role = 'player'
-          peer.slot = msg.slot
-          peer.lastStateStep = 0
-          peer.lastScore = 0
-          this.interp.removePeer(from)
-        }
-        if (res.selfEvicted) {
-          this.handleSelfEvicted(msg.slot, peer.name)
-        }
-        this.onUpdate?.()
-        break
-      }
-
-      case MSG_SLOT_RELEASE: {
-        this.slots?.releaseSlot(from, msg.slot)
-        if (peer.slot === msg.slot) {
-          peer.slot = -1
-          peer.role = 'lobby'
-          peer.lastStateStep = 0
-          peer.lastScore = 0
-        }
-        this.interp.removePeer(from)
-        if (this.activeWorld && this.activeWorld.peers[msg.slot]?.peerId === from) {
-          this.activeWorld.peers[msg.slot] = null
-        }
-        this.onUpdate?.()
-        break
-      }
-
-      case MSG_AWAY: {
-        peer.away = msg.away
-        this.onUpdate?.()
-        break
-      }
-
       case MSG_HIT: {
         // Ignore HIT from non-slot-holders (ch18-protocol.html L560-562)
         if (!peer.compatible || peer.role !== 'player' || peer.slot < 0) return
@@ -1041,12 +1063,12 @@ export class NetWarsRoom {
     this.selfRole = 'lobby'
     this.selfSlot = -1
     this.selfScore = 0
+    this.selfAway = false
     this.activeWorld = null
     this.interp.clear()
-    this.ctrlCh?.send(encodeSlotRelease(slot))
     this.noticeCode = null
     this.notice = `Slot ${slot + 1} was claimed first by ${winnerName}. Returned to lobby.`
-    this.broadcastHello()
+    this.syncSelfPresence()
     this.onSlotEvicted?.(this.notice)
   }
 

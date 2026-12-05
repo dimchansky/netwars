@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { build } from 'vite'
+import { jsonCodec } from '@dimchansky/meshpost/channel'
 import { createIdentity } from '@dimchansky/meshpost/identity'
+import { joinRoom } from '@dimchansky/meshpost/room'
+import { createPeerState } from '@dimchansky/meshpost/state'
 import { createMultiplayerWorld } from '../../src/core/multiplayer'
+import { isPilotPresence, PROTO_VERSION, type PilotPresence } from '../../src/net/protocol'
 import { NetWarsRoom } from '../../src/net/room'
 import { createLoopbackNetwork } from '../helpers/rtc-loopback'
 
@@ -337,6 +341,196 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
 
     peerAReloading.leave()
     peerBLive.leave()
+    await flushAsync(8)
+  })
+
+  it('replicates presence via createPeerState: late hydration, coalesced same-slot re-claim reset, name/away score preservation, reload non-inflation, incompatible & clear handling', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const net = createLoopbackNetwork()
+    const invite = { room: 'di-peerstate-05', mode: 'mqtt' as const }
+
+    const roomA = new NetWarsRoom(invite, 'Alpha', undefined, {
+      RTCPeerConnection: net.RTCPeerConnection,
+      signaling: net.signaling
+    })
+    const roomB = new NetWarsRoom(invite, 'Bravo', undefined, {
+      RTCPeerConnection: net.RTCPeerConnection,
+      signaling: net.signaling
+    })
+
+    await Promise.all([roomA.connect(), roomB.connect()])
+    await waitUntil(
+      () => roomA.getUiSnapshot().peers.length === 1 && roomB.getUiSnapshot().peers.length === 1
+    )
+    await vi.advanceTimersByTimeAsync(360)
+
+    // 1. Peer A claims Slot 0 (claimSeq = 1) and streams MSG_STATE at step 1200, score 500
+    expect(roomA.claimSlot(0)).toBe(true)
+    const worldA = createMultiplayerWorld(roomA.selfPeerId, 0, false, 'Alpha')
+    const worldB = createMultiplayerWorld(roomB.selfPeerId, -1, true, 'Bravo')
+    roomA.attachWorld(worldA)
+    roomB.attachWorld(worldB)
+    roomB.startSpectating()
+    await waitUntil(() => roomB.getUiSnapshot().slots[0]?.name === 'Alpha')
+
+    worldA.step = 1200
+    worldA.player.score = 500
+    roomA.broadcastState(worldA)
+    await waitUntil(() => roomB.getUiSnapshot().slotScores[0] === 500)
+    roomB.advancePeerInterpolation(performance.now())
+    roomB.syncInterpolatedPeersToWorld(worldB)
+    expect(worldB.peers[0]?.peerId).toBe(roomA.selfPeerId)
+    worldB.collectedPeerSats[roomA.selfPeerId] = [1]
+
+    // 2. Live setPlayerName() and setAway() keep slot & claimSeq unchanged -> score & lastStateStep preserved!
+    roomA.setPlayerName('AlphaPrime')
+    roomA.setAway(true)
+    await waitUntil(
+      () =>
+        roomB.getUiSnapshot().peers[0]?.name === 'AlphaPrime' &&
+        roomB.getUiSnapshot().peers[0]?.away === true
+    )
+    expect(roomB.getUiSnapshot().slotScores[0]).toBe(500)
+    expect(roomB.getUiSnapshot().peers[0]?.lastStateStep).toBe(1200)
+    roomA.setAway(false)
+    await waitUntil(() => roomB.getUiSnapshot().peers[0]?.away === false)
+    expect(roomB.getUiSnapshot().slotScores[0]).toBe(500)
+    expect(roomB.getUiSnapshot().peers[0]?.lastStateStep).toBe(1200)
+
+    // 3. True coalesced same-slot re-claim (claimSlot(0) directly while holding Slot 0 -> claimSeq 1 -> 2
+    //    with NO intermediate 'lobby' frame!): Peer B resets lastStateStep, world slot & collectedPeerSats!
+    expect(roomA.claimSlot(0)).toBe(true)
+    await waitUntil(() => roomB.getUiSnapshot().slots[0]?.claimSeq === 2)
+    expect(roomB.getUiSnapshot().slotScores[0]).toBe(0)
+    expect(roomB.getUiSnapshot().peers[0]?.lastStateStep).toBe(0)
+    expect(worldB.peers[0]).toBeNull()
+    expect(worldB.collectedPeerSats[roomA.selfPeerId]).toBeUndefined()
+    worldA.step = 1
+    worldA.player.score = 100
+    roomA.broadcastState(worldA)
+    await waitUntil(() => roomB.getUiSnapshot().slotScores[0] === 100)
+
+    // 4. Late-joiner Peer C joins after Peer A is already flying -> automatically hydrated via PeerState
+    const roomC = new NetWarsRoom(invite, 'Charlie', undefined, {
+      RTCPeerConnection: net.RTCPeerConnection,
+      signaling: net.signaling
+    })
+    await roomC.connect()
+    await waitUntil(
+      () =>
+        roomC.getUiSnapshot().peers.length === 2 &&
+        roomC.getUiSnapshot().slots[0]?.name === 'AlphaPrime' &&
+        roomC.getUiSnapshot().peers.some((p) => p.name === 'Bravo' && p.role === 'spectator')
+    )
+
+    // 5. Raw PeerState peer: incompatible protocol version releases any previously held slot,
+    //    and live presence.clear() releases slot cleanly without disconnecting peer
+    const rawRoom = joinRoom(invite.room, {
+      appId: 'netwars-206',
+      signaling: net.signaling,
+      RTCPeerConnection: net.RTCPeerConnection
+    })
+    const rawPresence = createPeerState<PilotPresence>(rawRoom, 'nw-presence', {
+      delivery: 'reliable',
+      codec: jsonCodec(isPilotPresence),
+      initial: {
+        v: PROTO_VERSION,
+        hz: 18,
+        name: 'Rogue',
+        role: 'player',
+        slot: 3,
+        claimSeq: 5,
+        away: false
+      }
+    })
+    await waitUntil(() => roomA.getUiSnapshot().slots[3]?.name === 'Rogue')
+
+    // Live presence.clear() -> releases Slot 3 while peer stays connected in Lobby
+    rawPresence.clear()
+    await waitUntil(() => roomA.getUiSnapshot().slots[3] === null)
+    expect(roomA.getUiSnapshot().peers.some((p) => p.peerId === rawRoom.id && p.role === 'lobby')).toBe(
+      true
+    )
+
+    // Re-claim Slot 3 then switch to incompatible protocol v1 -> slot released & compatible === false
+    rawPresence.set({
+      v: PROTO_VERSION,
+      hz: 18,
+      name: 'Rogue',
+      role: 'player',
+      slot: 3,
+      claimSeq: 6,
+      away: false
+    })
+    await waitUntil(() => roomA.getUiSnapshot().slots[3]?.name === 'Rogue')
+    rawPresence.set({
+      v: 1,
+      hz: 18,
+      name: 'Rogue',
+      role: 'player',
+      slot: 3,
+      claimSeq: 7,
+      away: false
+    })
+    await waitUntil(
+      () =>
+        roomA.getUiSnapshot().slots[3] === null &&
+        roomA.getUiSnapshot().peers.some(
+          (p) => p.peerId === rawRoom.id && p.compatible === false
+        )
+    )
+
+    // 6. Departing peers leave zero zombies in peers Map
+    rawPresence.close()
+    rawRoom.leave()
+    roomC.leave()
+    roomB.leave()
+    await waitUntil(() => roomA.getUiSnapshot().peers.length === 0)
+    expect(roomA.getUiSnapshot().slots[3]).toBeNull()
+    roomA.leave()
+    await flushAsync(8)
+
+    // 7. F5 Reload Lamport non-inflation: Peer A reloads (clock: 5) into Lobby alongside live Peer B;
+    //    Peer A's initial PeerState MUST NOT inflate Peer B's clock (+16 stays deferred until auto-reclaim).
+    const netReload = createLoopbackNetwork()
+    const reloadInvite = { room: 'di-reload-no-inflate', mode: 'mqtt' as const }
+    const liveB = new NetWarsRoom(reloadInvite, 'LiveB', undefined, {
+      RTCPeerConnection: netReload.RTCPeerConnection,
+      signaling: netReload.signaling
+    })
+    await liveB.connect()
+    await flushAsync(4)
+    await vi.advanceTimersByTimeAsync(360)
+
+    const reloadA = new NetWarsRoom(reloadInvite, 'ReloadA', undefined, {
+      RTCPeerConnection: netReload.RTCPeerConnection,
+      signaling: netReload.signaling,
+      reloadState: {
+        room: reloadInvite.room,
+        role: 'player',
+        slot: 0,
+        clock: 5,
+        ts: Date.now()
+      }
+    })
+    await reloadA.connect()
+    await waitUntil(
+      () =>
+        liveB.getUiSnapshot().peers.length === 1 &&
+        liveB.getUiSnapshot().peers[0]?.name === 'ReloadA'
+    )
+
+    // LiveB claims Slot 0 DURING ReloadA's 350 ms discovery window -> claimSeq must be <= 6 (not 22!)
+    expect(liveB.claimSlot(0)).toBe(true)
+    expect(liveB.getUiSnapshot().slots[0]?.claimSeq).toBeLessThanOrEqual(6)
+
+    await vi.advanceTimersByTimeAsync(360)
+    expect(liveB.role).toBe('player')
+    expect(liveB.slot).toBe(0)
+    expect(reloadA.role).toBe('lobby')
+
+    reloadA.leave()
+    liveB.leave()
     await flushAsync(8)
   })
 

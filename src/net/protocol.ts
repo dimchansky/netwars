@@ -1,34 +1,57 @@
 /**
- * Compact binary DataView wire protocol for NetWars over @dimchansky/meshpost.
+ * Wire protocol codecs & schemas for NetWars over @dimchansky/meshpost.
  *
  * Channels:
- * - nw-state (unreliable): MSG_STATE (96 B + 40 B * activeShotCount), MSG_PING (13 B), MSG_PONG (13 B)
- * - nw-ctrl  (reliable):   MSG_HELLO, MSG_SLOT_CLAIM, MSG_SLOT_RELEASE, MSG_AWAY, MSG_HIT, MSG_SAT
+ * - nw-presence (reliable PeerState): PilotPresence JSON schema (`PROTO_VERSION = 2`)
+ * - nw-state    (unreliable):         MSG_STATE (96 B + 40 B * activeShotCount), MSG_PING (13 B), MSG_PONG (13 B)
+ * - nw-ctrl     (reliable):           MSG_HIT, MSG_SAT
  */
 
 import { orientationToQ14, q14ToOrientation } from '../core/math'
 import type { Orientation, Vec3 } from '../core/types'
 
-export const PROTO_VERSION = 1
-export const MAX_NAME_BYTES = 16
+export const PROTO_VERSION = 2
 
 export const MSG_STATE = 1
-export const MSG_HELLO = 2
-export const MSG_SLOT_CLAIM = 3
-export const MSG_SLOT_RELEASE = 4
 export const MSG_HIT = 5
 export const MSG_SAT = 6
 export const MSG_PING = 7
 export const MSG_PONG = 8
-export const MSG_AWAY = 9
 
 export type PeerRole = 'lobby' | 'player' | 'spectator'
 
-const ROLE_TO_U8: Record<PeerRole, number> = { lobby: 0, player: 1, spectator: 2 }
-const U8_TO_ROLE: readonly PeerRole[] = ['lobby', 'player', 'spectator']
+export interface PilotPresence {
+  v: number
+  hz: number
+  name: string
+  role: PeerRole
+  slot: number // 0..3 iff role === 'player', else -1
+  claimSeq: number
+  away: boolean
+}
+
+export function isPilotPresence(value: unknown): value is PilotPresence {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const r = value as Record<string, unknown>
+  if (typeof r.v !== 'number' || !Number.isInteger(r.v) || r.v < 1 || r.v > 255) return false
+  if (typeof r.hz !== 'number' || !Number.isInteger(r.hz) || r.hz < 1 || r.hz > 255) return false
+  if (typeof r.name !== 'string' || r.name.length > 16 || r.name.trim().length < 1) return false
+  if (r.role !== 'lobby' && r.role !== 'player' && r.role !== 'spectator') return false
+  if (typeof r.slot !== 'number' || !Number.isInteger(r.slot)) return false
+  if (r.role === 'player' ? r.slot < 0 || r.slot > 3 : r.slot !== -1) return false
+  if (
+    typeof r.claimSeq !== 'number' ||
+    !Number.isInteger(r.claimSeq) ||
+    r.claimSeq < 0 ||
+    r.claimSeq > 0xffff_ffff
+  ) {
+    return false
+  }
+  if (typeof r.away !== 'boolean') return false
+  return true
+}
 
 const textEncoder = new TextEncoder()
-const textDecoder = new TextDecoder()
 
 export interface WireActiveShot {
   shotId: number
@@ -57,34 +80,6 @@ export interface WireStateMessage {
   shots: WireActiveShot[]
 }
 
-export interface WireHelloMessage {
-  type: typeof MSG_HELLO
-  protoVersion: number
-  stepRateHz: number
-  role: PeerRole
-  slot: number // -1 if none, else 0..3
-  claimSeq: number
-  away: boolean
-  name: string
-}
-
-export interface WireSlotClaimMessage {
-  type: typeof MSG_SLOT_CLAIM
-  slot: number
-  claimSeq: number
-  name: string
-}
-
-export interface WireSlotReleaseMessage {
-  type: typeof MSG_SLOT_RELEASE
-  slot: number
-}
-
-export interface WireAwayMessage {
-  type: typeof MSG_AWAY
-  away: boolean
-}
-
 export interface WireHitMessage {
   type: typeof MSG_HIT
   eventSeq: number
@@ -110,13 +105,7 @@ export interface WirePingPongMessage {
 }
 
 export type UnreliableMessage = WireStateMessage | WirePingPongMessage
-export type ReliableMessage =
-  | WireHelloMessage
-  | WireSlotClaimMessage
-  | WireSlotReleaseMessage
-  | WireAwayMessage
-  | WireHitMessage
-  | WireSatMessage
+export type ReliableMessage = WireHitMessage | WireSatMessage
 
 export function encodeUuid16(uuid: string): Uint8Array {
   const hex = uuid.replace(/-/g, '')
@@ -142,12 +131,6 @@ export function decodeUuid16(bytes: Uint8Array, offset: number): string {
   }
   const s = hex.join('')
   return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20, 32)}`
-}
-
-function encodeName(name: string): Uint8Array {
-  const clean = name.trim().slice(0, 16)
-  const raw = textEncoder.encode(clean)
-  return raw.length > MAX_NAME_BYTES ? raw.subarray(0, MAX_NAME_BYTES) : raw
 }
 
 export function encodeState(msg: Omit<WireStateMessage, 'type'>): Uint8Array {
@@ -315,44 +298,6 @@ export function decodeUnreliable(bytes: Uint8Array): UnreliableMessage | null {
   return null
 }
 
-export function encodeHello(msg: Omit<WireHelloMessage, 'type'>): Uint8Array {
-  const nameBytes = encodeName(msg.name)
-  const buf = new ArrayBuffer(11 + nameBytes.length)
-  const out = new Uint8Array(buf)
-  const dv = new DataView(buf)
-  dv.setUint8(0, MSG_HELLO)
-  dv.setUint8(1, msg.protoVersion & 0xff)
-  dv.setUint8(2, msg.stepRateHz & 0xff)
-  dv.setUint8(3, ROLE_TO_U8[msg.role])
-  dv.setInt8(4, msg.slot)
-  dv.setUint32(5, msg.claimSeq >>> 0, true)
-  dv.setUint8(9, msg.away ? 1 : 0)
-  dv.setUint8(10, nameBytes.length)
-  out.set(nameBytes, 11)
-  return out
-}
-
-export function encodeSlotClaim(msg: Omit<WireSlotClaimMessage, 'type'>): Uint8Array {
-  const nameBytes = encodeName(msg.name)
-  const buf = new ArrayBuffer(7 + nameBytes.length)
-  const out = new Uint8Array(buf)
-  const dv = new DataView(buf)
-  dv.setUint8(0, MSG_SLOT_CLAIM)
-  dv.setUint8(1, msg.slot & 3)
-  dv.setUint32(2, msg.claimSeq >>> 0, true)
-  dv.setUint8(6, nameBytes.length)
-  out.set(nameBytes, 7)
-  return out
-}
-
-export function encodeSlotRelease(slot: number): Uint8Array {
-  return new Uint8Array([MSG_SLOT_RELEASE, slot & 3])
-}
-
-export function encodeAway(away: boolean): Uint8Array {
-  return new Uint8Array([MSG_AWAY, away ? 1 : 0])
-}
-
 export function encodeHit(msg: Omit<WireHitMessage, 'type'>): Uint8Array {
   const buf = new ArrayBuffer(25)
   const out = new Uint8Array(buf)
@@ -385,38 +330,6 @@ export function decodeReliable(bytes: Uint8Array): ReliableMessage | null {
   const type = dv.getUint8(0)
 
   switch (type) {
-    case MSG_HELLO: {
-      if (bytes.byteLength < 11) return null
-      const nameLen = dv.getUint8(10)
-      if (nameLen > MAX_NAME_BYTES || bytes.byteLength < 11 + nameLen) return null
-      const roleIdx = dv.getUint8(3)
-      const role = U8_TO_ROLE[roleIdx] ?? 'lobby'
-      return {
-        type: MSG_HELLO,
-        protoVersion: dv.getUint8(1),
-        stepRateHz: dv.getUint8(2),
-        role,
-        slot: dv.getInt8(4),
-        claimSeq: dv.getUint32(5, true),
-        away: dv.getUint8(9) !== 0,
-        name: textDecoder.decode(bytes.subarray(11, 11 + nameLen))
-      }
-    }
-    case MSG_SLOT_CLAIM: {
-      if (bytes.byteLength < 7) return null
-      const nameLen = dv.getUint8(6)
-      if (nameLen > MAX_NAME_BYTES || bytes.byteLength < 7 + nameLen) return null
-      return {
-        type: MSG_SLOT_CLAIM,
-        slot: dv.getUint8(1),
-        claimSeq: dv.getUint32(2, true),
-        name: textDecoder.decode(bytes.subarray(7, 7 + nameLen))
-      }
-    }
-    case MSG_SLOT_RELEASE:
-      return { type: MSG_SLOT_RELEASE, slot: dv.getUint8(1) }
-    case MSG_AWAY:
-      return { type: MSG_AWAY, away: dv.getUint8(1) !== 0 }
     case MSG_HIT:
       if (bytes.byteLength < 25) return null
       return {
