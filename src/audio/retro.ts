@@ -1,34 +1,34 @@
 /**
  * Web Audio API retro PC-speaker synthesizer (ch10-sound.html).
  *
- * Uses one monophonic square-wave OscillatorNode -> GainNode, stepping at the
- * exact DOS PIT rate (18.2065 Hz, 54.925401 ms per table entry) via setValueAtTime.
- * Implements cut-and-restart param cancellation and drift clamping after pause/tab hide.
+ * Plays each NetWars 2.06 sound effect (SOUND_TABLES[0..5]) on a self-stopping one-shot
+ * square-wave OscillatorNode -> GainNode with hardware-enforced `osc.stop(tEnd)` at the
+ * exact DOS PIT tick rate (18.2065 Hz, 54.925401 ms per table entry).
+ *
+ * Why one-shot oscillators instead of a permanent always-on oscillator:
+ * - Makes stuck/endless tones physically impossible on iOS Safari / WebKit.
+ * - Eliminates the 20 ms background polling timer when idle.
+ * - Avoids `this.resuming` locks so a forever-pending `pointerdown` `ctx.resume()` on iOS
+ *   never blocks `touchend` / `click` from unlocking the AudioContext.
  */
 
-import { PIT_CLOCK_HZ, SOUND_TICK_HZ } from '../assets/sounds'
+import { PIT_CLOCK_HZ, SOUND_TABLES, SOUND_TICK_HZ } from '../assets/sounds'
 import type { AudioBackend } from './backend'
-import { SoundSequencer } from './sequencer'
 import { getIosAudioSessionType, setIosAudioSessionType } from './session'
 
 const TICK_SEC = 1 / SOUND_TICK_HZ // ~0.0549254 s
-const LOOKAHEAD_SEC = 0.08
-const POLL_MS = 20
-const MAX_DRIFT_SEC = 0.25
 const BASE_GAIN = 0.16
+const PENDING_TTL_MS = 500
 
 export class RetroAudioBackend implements AudioBackend {
   private ctx: AudioContext | null = null
-  private osc: OscillatorNode | null = null
-  private gain: GainNode | null = null
-  private readonly seq = new SoundSequencer()
+  private activeOsc: OscillatorNode | null = null
+  private activeGain: GainNode | null = null
+  private pendingEffectId: number | null = null
+  private pendingSinceMs = 0
   private enabled = true
   private paused = false
   private volume = 0.8
-  private nextTickTime = 0
-  private timerId: number | null = null
-  private isAudible = false
-  private resuming = false
 
   isRunning(): boolean {
     return this.ctx !== null && this.ctx.state === 'running'
@@ -36,7 +36,8 @@ export class RetroAudioBackend implements AudioBackend {
 
   unlock(): void {
     if (typeof window === 'undefined' || !this.enabled) return
-    if (getIosAudioSessionType() !== 'play-and-record') {
+    const curSession = getIosAudioSessionType()
+    if (curSession !== 'playback' && curSession !== 'play-and-record') {
       setIosAudioSessionType('playback')
     }
     if (!this.ctx) {
@@ -45,79 +46,59 @@ export class RetroAudioBackend implements AudioBackend {
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
       if (!AudioCtx) return
       const ctx = new AudioCtx()
-      const osc = ctx.createOscillator()
-      osc.type = 'square'
-      osc.frequency.value = 440
-
-      const gain = ctx.createGain()
-      gain.gain.value = 0
-
-      osc.connect(gain)
-      gain.connect(ctx.destination)
-      osc.start()
-
       this.ctx = ctx
-      this.osc = osc
-      this.gain = gain
-      this.nextTickTime = ctx.currentTime
-      this.startScheduler()
+      ctx.addEventListener?.('statechange', () => {
+        this.flushPendingEffect(ctx)
+      })
     }
     const ctx = this.ctx
     const state = ctx.state as AudioContextState | 'interrupted'
-    if (state !== 'running' && state !== 'closed' && !this.resuming) {
-      this.resuming = true
-      void ctx
-        .resume()
-        .then(
-          () => {
-            if (this.ctx === ctx) {
-              this.resuming = false
-              if (ctx.state === 'running') {
-                if (this.nextTickTime < ctx.currentTime) {
-                  this.nextTickTime = ctx.currentTime
-                }
-                this.scheduleAhead()
-              }
-            }
-          },
-          () => {
-            if (this.ctx === ctx) {
-              this.resuming = false
-            }
-          }
-        )
+    if (state !== 'running' && state !== 'closed') {
+      // Never gate on a `resuming` flag: on iOS Safari, `pointerdown`'s resume() stays pending
+      // until a subsequent `touchend`/`click` calls resume() inside a valid user activation.
+      void ctx.resume().then(
+        () => {
+          this.flushPendingEffect(ctx)
+        },
+        () => {}
+      )
     }
   }
 
   playEffect(effectId: number, shields: number): void {
+    // Check shields === 0 BEFORE stopActiveVoice so fatal hits keep playing (ch10-sound.html L33-36)
     if (!this.enabled || this.paused || shields === 0) return
-    this.unlock()
-    this.seq.start(effectId, shields, true)
+    const tbl = SOUND_TABLES[effectId]
+    if (!tbl || tbl.length === 0) return
 
-    // Cut-and-restart: cancel any previously scheduled future tones and start immediately
-    if (this.ctx && this.osc && this.gain) {
-      const now = this.ctx.currentTime
-      this.osc.frequency.cancelScheduledValues(now)
-      this.gain.gain.cancelScheduledValues(now)
-      this.nextTickTime = now
-      this.scheduleAhead()
+    if (!this.isRunning()) {
+      this.unlock()
     }
+    if (!this.ctx) return
+
+    // Cut-and-restart: stop any currently playing effect immediately
+    this.stopActiveVoice()
+
+    if (this.ctx.state !== 'running') {
+      this.pendingEffectId = effectId
+      this.pendingSinceMs = performance.now()
+      return
+    }
+
+    this.startOneShot(effectId)
   }
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled
     if (!enabled) {
-      this.silenceNow()
-      this.seq.reset()
-    } else if (this.ctx) {
-      this.nextTickTime = this.ctx.currentTime
+      this.stopActiveVoice()
     }
   }
 
   setVolume(volume: number): void {
     this.volume = Math.max(0, Math.min(1, volume))
-    if (this.ctx && this.gain && this.enabled && !this.paused && this.seq.isPlaying) {
-      this.gain.gain.setValueAtTime(BASE_GAIN * this.volume, this.ctx.currentTime)
+    if (this.ctx && this.activeGain && this.enabled && !this.paused) {
+      this.activeGain.gain.setValueAtTime(BASE_GAIN * this.volume, this.ctx.currentTime)
     }
   }
 
@@ -125,69 +106,101 @@ export class RetroAudioBackend implements AudioBackend {
     if (this.paused === paused) return
     this.paused = paused
     if (paused) {
-      this.silenceNow()
-    } else if (this.ctx) {
-      this.nextTickTime = this.ctx.currentTime
+      this.stopActiveVoice()
     }
   }
 
   dispose(): void {
-    if (this.timerId !== null) {
-      window.clearInterval(this.timerId)
-      this.timerId = null
-    }
-    this.silenceNow()
-    this.seq.reset()
-    try {
-      this.osc?.stop()
-      this.osc?.disconnect()
-      this.gain?.disconnect()
-      void this.ctx?.close()
-    } catch {
-      // Ignore already-closed audio context errors
-    }
-    this.osc = null
-    this.gain = null
+    this.stopActiveVoice()
+    const ctx = this.ctx
     this.ctx = null
-    this.resuming = false
+    if (ctx) {
+      try {
+        void ctx.close()
+      } catch {
+        // Ignore already-closed audio context errors
+      }
+    }
   }
 
-  private silenceNow(): void {
-    if (!this.ctx || !this.osc || !this.gain) return
-    const now = this.ctx.currentTime
-    this.osc.frequency.cancelScheduledValues(now)
-    this.gain.gain.cancelScheduledValues(now)
-    this.gain.gain.setValueAtTime(0, now)
-    this.isAudible = false
+  private flushPendingEffect(ctx: AudioContext): void {
+    if (this.ctx !== ctx || ctx.state !== 'running') return
+    const effectId = this.pendingEffectId
+    const sinceMs = this.pendingSinceMs
+    this.pendingEffectId = null
+    if (effectId === null || !this.enabled || this.paused) return
+    if (performance.now() - sinceMs > PENDING_TTL_MS) return
+    this.startOneShot(effectId)
   }
 
-  private startScheduler(): void {
-    if (this.timerId !== null) return
-    this.timerId = window.setInterval(() => this.scheduleAhead(), POLL_MS)
-  }
+  private startOneShot(effectId: number): void {
+    const ctx = this.ctx
+    const tbl = SOUND_TABLES[effectId]
+    if (!ctx || !tbl || tbl.length === 0) return
 
-  private scheduleAhead(): void {
-    if (!this.ctx || !this.osc || !this.gain) return
-    if (!this.enabled || this.paused || this.ctx.state !== 'running') return
+    const osc = ctx.createOscillator()
+    const gain = ctx.createGain()
+    const t0 = ctx.currentTime
+    const tEnd = t0 + tbl.length * TICK_SEC
 
-    const now = this.ctx.currentTime
-    if (now - this.nextTickTime > MAX_DRIFT_SEC) {
-      this.nextTickTime = now
+    osc.type = 'square'
+    osc.frequency.value = PIT_CLOCK_HZ / tbl[0]!
+    for (let i = 0; i < tbl.length; i++) {
+      osc.frequency.setValueAtTime(PIT_CLOCK_HZ / tbl[i]!, t0 + i * TICK_SEC)
     }
 
-    while (this.nextTickTime < now + LOOKAHEAD_SEC) {
-      const div = this.seq.tick(true)
-      if (div !== null && div > 0) {
-        const freq = PIT_CLOCK_HZ / div
-        this.osc.frequency.setValueAtTime(freq, this.nextTickTime)
-        this.gain.gain.setValueAtTime(BASE_GAIN * this.volume, this.nextTickTime)
-        this.isAudible = true
-      } else if (this.isAudible) {
-        this.gain.gain.cancelScheduledValues(this.nextTickTime)
-        this.gain.gain.setValueAtTime(0, this.nextTickTime)
-        this.isAudible = false
+    gain.gain.value = 0
+    gain.gain.setValueAtTime(BASE_GAIN * this.volume, t0)
+    gain.gain.setValueAtTime(0, tEnd)
+
+    osc.connect(gain)
+    gain.connect(ctx.destination)
+
+    osc.onended = () => {
+      if (this.activeOsc === osc) {
+        this.activeOsc = null
+        this.activeGain = null
       }
-      this.nextTickTime += TICK_SEC
+      try {
+        osc.disconnect()
+        gain.disconnect()
+      } catch {
+        // Ignore disconnect errors on disposed nodes
+      }
+    }
+
+    osc.start(t0)
+    osc.stop(tEnd)
+
+    this.activeOsc = osc
+    this.activeGain = gain
+  }
+
+  private stopActiveVoice(): void {
+    this.pendingEffectId = null
+    const osc = this.activeOsc
+    const gain = this.activeGain
+    this.activeOsc = null
+    this.activeGain = null
+    if (osc) {
+      osc.onended = null
+      try {
+        osc.stop()
+      } catch {
+        // Ignore already-stopped oscillator errors
+      }
+      try {
+        osc.disconnect()
+      } catch {
+        // Ignore disconnect errors
+      }
+    }
+    if (gain) {
+      try {
+        gain.disconnect()
+      } catch {
+        // Ignore disconnect errors
+      }
     }
   }
 }

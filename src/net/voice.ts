@@ -362,13 +362,11 @@ export class VoiceController {
 
   async unlockPlayback(): Promise<void> {
     if (this.disposed) return
-    if (isAudioCtxResumable(this.audioCtx)) {
-      try {
-        await this.audioCtx!.resume()
-      } catch {
-        // Ignore resume failure; next gesture will retry
-      }
-    }
+    // Fire resume() synchronously without awaiting first so audio.play() stays inside
+    // the iOS Safari user-gesture call stack even if an earlier pointerdown resume() hung.
+    const resumePromise = isAudioCtxResumable(this.audioCtx)
+      ? this.audioCtx!.resume().catch(() => {})
+      : undefined
 
     const candidates = new Set<VoiceAudioElementLike>(this.blockedAudios)
     for (const byPeer of this.remotePeers.values()) {
@@ -378,7 +376,10 @@ export class VoiceController {
         }
       }
     }
-    if (candidates.size === 0) return
+    if (candidates.size === 0) {
+      if (resumePromise) await resumePromise
+      return
+    }
 
     const wasBlocked = this.blockedAudios.size > 0
     await Promise.all(
@@ -403,6 +404,9 @@ export class VoiceController {
 
     if (!this.disposed && wasBlocked !== (this.blockedAudios.size > 0)) {
       this.onChange()
+    }
+    if (resumePromise) {
+      await resumePromise
     }
   }
 
