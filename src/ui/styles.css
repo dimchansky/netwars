@@ -1510,16 +1510,83 @@ body,
 
 .nw-mp-peers-bar {
   width: 100%;
+  max-width: 640px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 6px;
 }
 
-.nw-mp-peers-table {
-  width: min(640px, 100%);
-  margin-bottom: 0;
-  background: rgba(0, 0, 0, 0.85);
+.nw-mp-peer-list {
+  width: 100%;
+  max-height: 200px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.nw-mp-peer-card {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 7px 10px;
+  background: rgba(8, 12, 22, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 5px;
+  font-size: 0.78rem;
+}
+
+.nw-mp-peer-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nw-mp-peer-name {
+  color: #e6ecf7;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.nw-mp-peer-role {
+  color: var(--nw-muted);
+  overflow-wrap: anywhere;
+}
+
+.nw-mp-peer-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+
+.nw-mp-peer-net {
+  color: #d6e0f0;
+  white-space: nowrap;
+}
+
+.nw-peer-clock-warn {
+  font-size: 0.68rem;
+  padding: 2px 6px;
+}
+
+.nw-peer-ping-btn {
+  padding: 3px 8px;
+  font-size: 0.72rem;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 /* --- MP Step 3: Authentic Name & Live Score Screen --- */
@@ -1746,6 +1813,9 @@ body,
 @media (max-height: 500px) {
   .nw-mp-ship-frame {
     max-height: 112px;
+  }
+  .nw-mp-peer-list {
+    max-height: 110px;
   }
   .nw-mp-connect-slot {
     height: 42px;

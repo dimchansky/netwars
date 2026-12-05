@@ -165,6 +165,33 @@ test.describe('P2P Multiplayer via BroadcastChannel (tabSignaling)', () => {
     await pageB.getByTestId('mp-peers-toggle').click()
     await expect(pageB.locator('.nw-peer-verified')).toHaveCount(1)
 
+    // Interactive RPC Ping button works in-place and fits mobile portrait (390x844) & landscape (844x390) with zero overflow
+    const pingBtn = pageB.locator('.nw-peer-ping-btn').first()
+    await expect(pingBtn).toBeVisible()
+    await pingBtn.click()
+    await expect(pageB.locator('.nw-mp-peer-net').first()).toContainText('ms', { timeout: 5_000 })
+
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 844, height: 390 }
+    ]) {
+      await pageB.setViewportSize(vp)
+      const overflow = await pageB.evaluate(() => {
+        const list = document.querySelector<HTMLElement>('.nw-mp-peer-list')
+        const card = document.querySelector<HTMLElement>('.nw-mp-peer-card')
+        return {
+          docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          listOverflow: list ? list.scrollWidth > list.clientWidth + 1 : true,
+          cardOverflow: card ? card.scrollWidth > card.clientWidth + 1 : true
+        }
+      })
+      expect(overflow).toEqual({
+        docOverflow: false,
+        listOverflow: false,
+        cardOverflow: false
+      })
+    }
+
     await context.close()
   })
 })

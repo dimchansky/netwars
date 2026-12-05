@@ -13,7 +13,7 @@
 
 import { SINGLE_PLAYER_HZ } from '../core/constants'
 import type { Orientation, Vec3 } from '../core/types'
-import type { WireActiveShot, WireStateMessage } from './protocol'
+import type { WireActiveShot, WireStateSnapshot } from './protocol'
 
 export const DEFAULT_STEP_MS = 1000 / SINGLE_PLAYER_HZ // ~54.9254 ms
 export const MAX_BUFFER_SIZE = 16
@@ -171,7 +171,7 @@ export class PeerSnapshotBuffer {
     return this.snaps.length
   }
 
-  push(peerId: string, name: string, msg: WireStateMessage, nowMs: number): boolean {
+  push(peerId: string, name: string, msg: WireStateSnapshot, nowMs: number): boolean {
     if (msg.step <= this.lastStep) return false
 
     if (this.initialized) {
@@ -374,7 +374,7 @@ export class PeerInterpolationManager {
     this.stepMs = stepMs
   }
 
-  pushSnapshot(peerId: string, name: string, msg: WireStateMessage, nowMs: number): boolean {
+  pushSnapshot(peerId: string, name: string, msg: WireStateSnapshot, nowMs: number): boolean {
     let buf = this.buffers.get(peerId)
     if (!buf) {
       buf = new PeerSnapshotBuffer(this.stepMs)

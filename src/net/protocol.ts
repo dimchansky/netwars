@@ -1,22 +1,20 @@
 /**
- * Wire protocol codecs & schemas for NetWars over @dimchansky/meshpost.
+ * Wire protocol codecs & validated schemas for NetWars over @dimchansky/meshpost.
  *
- * Channels:
- * - nw-presence (reliable PeerState): PilotPresence JSON schema (`PROTO_VERSION = 2`)
- * - nw-state    (unreliable):         MSG_STATE (96 B + 40 B * activeShotCount), MSG_PING (13 B), MSG_PONG (13 B)
- * - nw-ctrl     (reliable):           MSG_HIT, MSG_SAT
+ * Channels (`PROTO_VERSION = 2`):
+ * - nw-presence (reliable PeerState):      PilotPresence JSON schema
+ * - nw-state    (unreliable CodecChannel): stateCodec binary DataView (96 B + 40 B * activeShotCount)
+ * - nw-combat   (reliable CodecChannel):   WireCombatEvent discriminated JSON union
+ * - nw-ping     (reliable RpcEndpoint):    PingReq / PingRes JSON schemas
  */
 
+import type { Codec } from '@dimchansky/meshpost/channel'
 import { orientationToQ14, q14ToOrientation } from '../core/math'
 import type { Orientation, Vec3 } from '../core/types'
 
 export const PROTO_VERSION = 2
 
 export const MSG_STATE = 1
-export const MSG_HIT = 5
-export const MSG_SAT = 6
-export const MSG_PING = 7
-export const MSG_PONG = 8
 
 export type PeerRole = 'lobby' | 'player' | 'spectator'
 
@@ -51,8 +49,6 @@ export function isPilotPresence(value: unknown): value is PilotPresence {
   return true
 }
 
-const textEncoder = new TextEncoder()
-
 export interface WireActiveShot {
   shotId: number
   powered: boolean
@@ -62,8 +58,7 @@ export interface WireActiveShot {
   vel: Vec3
 }
 
-export interface WireStateMessage {
-  type: typeof MSG_STATE
+export interface WireStateSnapshot {
   slot: number
   status: number // 0 alive, -1 cloaked, 1 killed, 2 away
   hasSat: boolean
@@ -80,60 +75,91 @@ export interface WireStateMessage {
   shots: WireActiveShot[]
 }
 
-export interface WireHitMessage {
-  type: typeof MSG_HIT
-  eventSeq: number
-  victimPeerId: string
-  victimSlot: number
-  victimLifeId: number
-  powered: boolean
-}
-
-export interface WireSatMessage {
-  type: typeof MSG_SAT
-  eventSeq: number
-  ownerPeerId: string
-  ownerSlot: number
-  satId: number
-  action: 'collected' | 'shot'
-}
-
-export interface WirePingPongMessage {
-  type: typeof MSG_PING | typeof MSG_PONG
-  seq: number
-  sentMs: number
-}
-
-export type UnreliableMessage = WireStateMessage | WirePingPongMessage
-export type ReliableMessage = WireHitMessage | WireSatMessage
-
-export function encodeUuid16(uuid: string): Uint8Array {
-  const hex = uuid.replace(/-/g, '')
-  const out = new Uint8Array(16)
-  if (hex.length !== 32) {
-    // Fallback: hash/pad non-UUID strings deterministically into 16 bytes for tests
-    const raw = textEncoder.encode(uuid)
-    for (let i = 0; i < Math.min(16, raw.length); i++) {
-      out[i] = raw[i]!
+export type WireCombatEvent =
+  | {
+      kind: 'hit'
+      eventSeq: number
+      victimPeerId: string
+      victimSlot: number
+      victimLifeId: number
+      powered: boolean
     }
-    return out
+  | {
+      kind: 'sat'
+      eventSeq: number
+      ownerPeerId: string
+      ownerSlot: number
+      satId: number
+      action: 'collected' | 'shot'
+    }
+
+export function isWireCombatEvent(value: unknown): value is WireCombatEvent {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const r = value as Record<string, unknown>
+  if (
+    typeof r.eventSeq !== 'number' ||
+    !Number.isInteger(r.eventSeq) ||
+    r.eventSeq < 1 ||
+    r.eventSeq > 0xffff_ffff
+  ) {
+    return false
   }
-  for (let i = 0; i < 16; i++) {
-    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  if (r.kind === 'hit') {
+    return (
+      typeof r.victimPeerId === 'string' &&
+      r.victimPeerId.length >= 1 &&
+      r.victimPeerId.length <= 128 &&
+      typeof r.victimSlot === 'number' &&
+      Number.isInteger(r.victimSlot) &&
+      r.victimSlot >= 0 &&
+      r.victimSlot <= 3 &&
+      typeof r.victimLifeId === 'number' &&
+      Number.isInteger(r.victimLifeId) &&
+      r.victimLifeId >= 0 &&
+      r.victimLifeId <= 0xffff &&
+      typeof r.powered === 'boolean'
+    )
   }
-  return out
+  if (r.kind === 'sat') {
+    return (
+      typeof r.ownerPeerId === 'string' &&
+      r.ownerPeerId.length >= 1 &&
+      r.ownerPeerId.length <= 128 &&
+      typeof r.ownerSlot === 'number' &&
+      Number.isInteger(r.ownerSlot) &&
+      r.ownerSlot >= 0 &&
+      r.ownerSlot <= 3 &&
+      typeof r.satId === 'number' &&
+      Number.isInteger(r.satId) &&
+      r.satId >= 0 &&
+      r.satId <= 0xffff &&
+      (r.action === 'collected' || r.action === 'shot')
+    )
+  }
+  return false
 }
 
-export function decodeUuid16(bytes: Uint8Array, offset: number): string {
-  const hex: string[] = []
-  for (let i = 0; i < 16; i++) {
-    hex.push(bytes[offset + i]!.toString(16).padStart(2, '0'))
-  }
-  const s = hex.join('')
-  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20, 32)}`
+export interface PingReq {
+  sentAt: number
 }
 
-export function encodeState(msg: Omit<WireStateMessage, 'type'>): Uint8Array {
+export interface PingRes {
+  serverNow: number
+}
+
+export function isPingReq(value: unknown): value is PingReq {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const r = value as Record<string, unknown>
+  return typeof r.sentAt === 'number' && Number.isFinite(r.sentAt)
+}
+
+export function isPingRes(value: unknown): value is PingRes {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const r = value as Record<string, unknown>
+  return typeof r.serverNow === 'number' && Number.isFinite(r.serverNow)
+}
+
+export function encodeState(msg: WireStateSnapshot): Uint8Array {
   const shotCount = Math.min(8, msg.shots.length)
   const buf = new ArrayBuffer(96 + shotCount * 40)
   const dv = new DataView(buf)
@@ -198,161 +224,100 @@ export function encodeState(msg: Omit<WireStateMessage, 'type'>): Uint8Array {
   return new Uint8Array(buf)
 }
 
-export function encodePingPong(type: typeof MSG_PING | typeof MSG_PONG, seq: number, sentMs: number): Uint8Array {
-  const buf = new ArrayBuffer(13)
-  const dv = new DataView(buf)
-  dv.setUint8(0, type)
-  dv.setUint32(1, seq >>> 0, true)
-  dv.setFloat64(5, sentMs, true)
-  return new Uint8Array(buf)
-}
-
-export function decodeUnreliable(bytes: Uint8Array): UnreliableMessage | null {
-  if (bytes.byteLength < 1) return null
+export function decodeState(bytes: Uint8Array): WireStateSnapshot {
+  if (bytes.byteLength < 96) {
+    throw new Error('Truncated MSG_STATE frame')
+  }
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const type = dv.getUint8(0)
+  let o = 0
+  const type = dv.getUint8(o++)
+  if (type !== MSG_STATE) {
+    throw new Error(`Unexpected state frame type: ${type}`)
+  }
+  const slot = dv.getUint8(o++)
+  if (slot > 3) {
+    throw new Error(`Invalid slot: ${slot}`)
+  }
+  const status = dv.getInt8(o++)
+  const flags = dv.getUint8(o++)
+  const lifeId = dv.getUint16(o, true)
+  o += 2
+  const step = dv.getUint32(o, true)
+  o += 4
+  const score = dv.getUint32(o, true)
+  o += 4
 
-  if (type === MSG_PING || type === MSG_PONG) {
-    if (bytes.byteLength < 13) return null
-    return {
-      type,
-      seq: dv.getUint32(1, true),
-      sentMs: dv.getFloat64(5, true)
-    }
+  const pos: Vec3 = [dv.getFloat64(o, true), dv.getFloat64(o + 8, true), dv.getFloat64(o + 16, true)]
+  o += 24
+  const vel: Vec3 = [dv.getFloat32(o, true), dv.getFloat32(o + 4, true), dv.getFloat32(o + 8, true)]
+  o += 12
+  if (!isFiniteVec3(pos) || !isFiniteVec3(vel)) {
+    throw new Error('Non-finite ship kinematics')
   }
 
-  if (type === MSG_STATE) {
-    if (bytes.byteLength < 96) return null
-    let o = 1
-    const slot = dv.getUint8(o++)
-    if (slot > 3) return null
-    const status = dv.getInt8(o++)
-    const flags = dv.getUint8(o++)
-    const lifeId = dv.getUint16(o, true)
-    o += 2
-    const step = dv.getUint32(o, true)
-    o += 4
-    const score = dv.getUint32(o, true)
-    o += 4
+  const fwd: [number, number, number] = [dv.getInt16(o, true), dv.getInt16(o + 2, true), dv.getInt16(o + 4, true)]
+  const right: [number, number, number] = [dv.getInt16(o + 6, true), dv.getInt16(o + 8, true), dv.getInt16(o + 10, true)]
+  const up: [number, number, number] = [dv.getInt16(o + 12, true), dv.getInt16(o + 14, true), dv.getInt16(o + 16, true)]
+  o += 18
 
-    const pos: Vec3 = [dv.getFloat64(o, true), dv.getFloat64(o + 8, true), dv.getFloat64(o + 16, true)]
+  const satKind = dv.getInt8(o++)
+  const satId = dv.getUint16(o, true)
+  o += 2
+  const satPos: Vec3 = [dv.getFloat64(o, true), dv.getFloat64(o + 8, true), dv.getFloat64(o + 16, true)]
+  o += 24
+  if (!isFiniteVec3(satPos)) {
+    throw new Error('Non-finite satellite coordinates')
+  }
+
+  const shotCount = dv.getUint8(o++)
+  if (shotCount > 8 || bytes.byteLength < 96 + shotCount * 40) {
+    throw new Error('Invalid or truncated shot payload')
+  }
+  const shots: WireActiveShot[] = []
+  for (let i = 0; i < shotCount; i++) {
+    const shotId = dv.getUint16(o, true)
+    o += 2
+    const sf = dv.getUint8(o++)
+    const lifeOrAge = dv.getUint8(o++)
+    const sPos: Vec3 = [dv.getFloat64(o, true), dv.getFloat64(o + 8, true), dv.getFloat64(o + 16, true)]
     o += 24
-    const vel: Vec3 = [dv.getFloat32(o, true), dv.getFloat32(o + 4, true), dv.getFloat32(o + 8, true)]
+    const sVel: Vec3 = [dv.getFloat32(o, true), dv.getFloat32(o + 4, true), dv.getFloat32(o + 8, true)]
     o += 12
-    if (!isFiniteVec3(pos) || !isFiniteVec3(vel)) return null
-
-    const fwd: [number, number, number] = [dv.getInt16(o, true), dv.getInt16(o + 2, true), dv.getInt16(o + 4, true)]
-    const right: [number, number, number] = [dv.getInt16(o + 6, true), dv.getInt16(o + 8, true), dv.getInt16(o + 10, true)]
-    const up: [number, number, number] = [dv.getInt16(o + 12, true), dv.getInt16(o + 14, true), dv.getInt16(o + 16, true)]
-    o += 18
-
-    const satKind = dv.getInt8(o++)
-    const satId = dv.getUint16(o, true)
-    o += 2
-    const satPos: Vec3 = [dv.getFloat64(o, true), dv.getFloat64(o + 8, true), dv.getFloat64(o + 16, true)]
-    o += 24
-    if (!isFiniteVec3(satPos)) return null
-
-    const shotCount = dv.getUint8(o++)
-    if (shotCount > 8 || bytes.byteLength < 96 + shotCount * 40) return null
-    const shots: WireActiveShot[] = []
-    for (let i = 0; i < shotCount; i++) {
-      const shotId = dv.getUint16(o, true)
-      o += 2
-      const sf = dv.getUint8(o++)
-      const lifeOrAge = dv.getUint8(o++)
-      const sPos: Vec3 = [dv.getFloat64(o, true), dv.getFloat64(o + 8, true), dv.getFloat64(o + 16, true)]
-      o += 24
-      const sVel: Vec3 = [dv.getFloat32(o, true), dv.getFloat32(o + 4, true), dv.getFloat32(o + 8, true)]
-      o += 12
-      if (!isFiniteVec3(sPos) || !isFiniteVec3(sVel)) return null
-      shots.push({
-        shotId,
-        powered: (sf & 1) !== 0,
-        exploding: (sf & 2) !== 0,
-        lifeOrAge,
-        pos: sPos,
-        vel: sVel
-      })
+    if (!isFiniteVec3(sPos) || !isFiniteVec3(sVel)) {
+      throw new Error('Non-finite shot kinematics')
     }
-
-    return {
-      type: MSG_STATE,
-      slot,
-      status,
-      hasSat: (flags & 1) !== 0,
-      satExploding: (flags & 2) !== 0,
-      lifeId,
-      step,
-      score,
-      pos,
-      vel,
-      ori: q14ToOrientation({ fwd, right, up }),
-      satKind,
-      satId,
-      satPos,
-      shots
-    }
+    shots.push({
+      shotId,
+      powered: (sf & 1) !== 0,
+      exploding: (sf & 2) !== 0,
+      lifeOrAge,
+      pos: sPos,
+      vel: sVel
+    })
   }
 
-  return null
-}
-
-export function encodeHit(msg: Omit<WireHitMessage, 'type'>): Uint8Array {
-  const buf = new ArrayBuffer(25)
-  const out = new Uint8Array(buf)
-  const dv = new DataView(buf)
-  dv.setUint8(0, MSG_HIT)
-  dv.setUint32(1, msg.eventSeq >>> 0, true)
-  out.set(encodeUuid16(msg.victimPeerId), 5)
-  dv.setUint8(21, msg.victimSlot & 3)
-  dv.setUint16(22, msg.victimLifeId & 0xffff, true)
-  dv.setUint8(24, msg.powered ? 1 : 0)
-  return out
-}
-
-export function encodeSat(msg: Omit<WireSatMessage, 'type'>): Uint8Array {
-  const buf = new ArrayBuffer(25)
-  const out = new Uint8Array(buf)
-  const dv = new DataView(buf)
-  dv.setUint8(0, MSG_SAT)
-  dv.setUint32(1, msg.eventSeq >>> 0, true)
-  out.set(encodeUuid16(msg.ownerPeerId), 5)
-  dv.setUint8(21, msg.ownerSlot & 3)
-  dv.setUint16(22, msg.satId & 0xffff, true)
-  dv.setUint8(24, msg.action === 'shot' ? 1 : 0)
-  return out
-}
-
-export function decodeReliable(bytes: Uint8Array): ReliableMessage | null {
-  if (bytes.byteLength < 2) return null
-  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const type = dv.getUint8(0)
-
-  switch (type) {
-    case MSG_HIT:
-      if (bytes.byteLength < 25) return null
-      return {
-        type: MSG_HIT,
-        eventSeq: dv.getUint32(1, true),
-        victimPeerId: decodeUuid16(bytes, 5),
-        victimSlot: dv.getUint8(21),
-        victimLifeId: dv.getUint16(22, true),
-        powered: dv.getUint8(24) !== 0
-      }
-    case MSG_SAT:
-      if (bytes.byteLength < 25) return null
-      return {
-        type: MSG_SAT,
-        eventSeq: dv.getUint32(1, true),
-        ownerPeerId: decodeUuid16(bytes, 5),
-        ownerSlot: dv.getUint8(21),
-        satId: dv.getUint16(22, true),
-        action: dv.getUint8(24) === 1 ? 'shot' : 'collected'
-      }
-    default:
-      return null
+  return {
+    slot,
+    status,
+    hasSat: (flags & 1) !== 0,
+    satExploding: (flags & 2) !== 0,
+    lifeId,
+    step,
+    score,
+    pos,
+    vel,
+    ori: q14ToOrientation({ fwd, right, up }),
+    satKind,
+    satId,
+    satPos,
+    shots
   }
+}
+
+/** Validated binary codec for `nw-state` (safe on arbitrary unaligned DataView byteOffsets). */
+export const stateCodec: Codec<WireStateSnapshot> = {
+  encode: encodeState,
+  decode: decodeState
 }
 
 function isFiniteVec3(v: Vec3): boolean {

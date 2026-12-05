@@ -7,7 +7,7 @@ import {
   PeerInterpolationManager,
   PeerSnapshotBuffer
 } from '../../src/net/jitter'
-import { MSG_STATE, type WireStateMessage } from '../../src/net/protocol'
+import type { WireStateSnapshot } from '../../src/net/protocol'
 
 const IDENTITY_ORI: Orientation = {
   right: [1, 0, 0],
@@ -15,9 +15,10 @@ const IDENTITY_ORI: Orientation = {
   fwd: [0, 0, 1]
 }
 
-function makeStateMsg(overrides: Partial<WireStateMessage> & { step: number }): WireStateMessage {
+function makeStateMsg(
+  overrides: Partial<WireStateSnapshot> & { step: number }
+): WireStateSnapshot {
   return {
-    type: MSG_STATE,
     slot: 1,
     status: 0,
     hasSat: false,

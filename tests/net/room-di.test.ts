@@ -1,11 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { build } from 'vite'
-import { jsonCodec } from '@dimchansky/meshpost/channel'
+import { createCodecChannel, jsonCodec } from '@dimchansky/meshpost/channel'
 import { createIdentity } from '@dimchansky/meshpost/identity'
 import { joinRoom } from '@dimchansky/meshpost/room'
+import { createRpc } from '@dimchansky/meshpost/rpc'
 import { createPeerState } from '@dimchansky/meshpost/state'
 import { createMultiplayerWorld } from '../../src/core/multiplayer'
-import { isPilotPresence, PROTO_VERSION, type PilotPresence } from '../../src/net/protocol'
+import {
+  isPilotPresence,
+  isPingReq,
+  isPingRes,
+  isWireCombatEvent,
+  PROTO_VERSION,
+  type PilotPresence,
+  type PingReq,
+  type PingRes
+} from '../../src/net/protocol'
 import { NetWarsRoom } from '../../src/net/room'
 import { createLoopbackNetwork } from '../helpers/rtc-loopback'
 
@@ -531,6 +541,182 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
 
     reloadA.leave()
     liveB.leave()
+    await flushAsync(8)
+  })
+
+  it('delivers lossless nw-combat events and runs nw-ping RPC with clock-offset detection, liveness refresh, deduplication, and clean RpcError handling', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance']
+    })
+    const net = createLoopbackNetwork({ rttMs: 42, route: 'direct' })
+    const invite = { room: 'di-codec-rpc-06', mode: 'mqtt' as const }
+
+    const roomA = new NetWarsRoom(invite, 'Alpha', undefined, {
+      RTCPeerConnection: net.RTCPeerConnection,
+      signaling: net.signaling
+    })
+    const roomB = new NetWarsRoom(invite, 'Bravo', undefined, {
+      RTCPeerConnection: net.RTCPeerConnection,
+      signaling: net.signaling
+    })
+
+    await Promise.all([roomA.connect(), roomB.connect()])
+    await waitUntil(
+      () => roomA.getUiSnapshot().peers.length === 1 && roomB.getUiSnapshot().peers.length === 1
+    )
+    await vi.advanceTimersByTimeAsync(360)
+
+    // 1. Lossless nw-combat delivery with arbitrary non-UUID victimPeerId / ownerPeerId
+    expect(roomA.claimSlot(0)).toBe(true)
+    expect(roomB.claimSlot(1)).toBe(true)
+    await waitUntil(
+      () =>
+        roomA.getUiSnapshot().slots[1]?.name === 'Bravo' &&
+        roomB.getUiSnapshot().slots[0]?.name === 'Alpha'
+    )
+    roomA.sendOutgoingEvents(
+      [
+        {
+          victimPeerId: 'custom-non-uuid-victim-id-99',
+          victimSlot: 1,
+          victimLifeId: 3,
+          powered: true
+        }
+      ],
+      [
+        {
+          ownerPeerId: 'custom-non-uuid-owner-id-77',
+          ownerSlot: 0,
+          satId: 12,
+          action: 'collected'
+        }
+      ]
+    )
+    await flushAsync(12)
+    const combat = roomB.drainIncomingEvents()
+    expect(combat.hits).toHaveLength(1)
+    expect(combat.hits[0]?.victimPeerId).toBe('custom-non-uuid-victim-id-99')
+    expect(combat.sats).toHaveLength(1)
+    expect(combat.sats[0]?.ownerPeerId).toBe('custom-non-uuid-owner-id-77')
+
+    // 2. pingInFlight deduplication: concurrent calls to same peer return identical Promise
+    const p1 = roomA.pingPeer(roomB.selfPeerId)
+    const p2 = roomA.pingPeer(roomB.selfPeerId)
+    expect(p1).toBe(p2)
+    const rtt1 = await p1
+    expect(rtt1).not.toBeNull()
+    expect(roomA.getUiSnapshot().peers[0]?.rttMs).toBe(rtt1)
+
+    // pollStats() does NOT overwrite fresh nw-ping RTT (42 ms from loopback vs 0 ms RPC RTT)
+    await roomA.pollStats()
+    expect(roomA.getUiSnapshot().peers[0]?.rttMs).toBe(rtt1)
+    expect(roomA.getUiSnapshot().peers[0]?.route).toBe('direct')
+
+    // 3. Raw skewed responder (+60s clock) -> clockOffsetMs > 45_000 detected cleanly
+    const skewedRoom = joinRoom(invite.room, {
+      appId: 'netwars-206',
+      signaling: net.signaling,
+      RTCPeerConnection: net.RTCPeerConnection
+    })
+    const skewedPresence = createPeerState<PilotPresence>(skewedRoom, 'nw-presence', {
+      delivery: 'reliable',
+      codec: jsonCodec(isPilotPresence),
+      initial: {
+        v: PROTO_VERSION,
+        hz: 18,
+        name: 'Skewed',
+        role: 'lobby',
+        slot: -1,
+        claimSeq: 0,
+        away: false
+      }
+    })
+    const skewedRpc = createRpc<PingReq, PingRes>(skewedRoom, 'nw-ping', {
+      requestCodec: jsonCodec(isPingReq),
+      responseCodec: jsonCodec(isPingRes)
+    })
+    skewedRpc.handle(() => ({ serverNow: Date.now() + 60_000 }))
+    await waitUntil(() => roomA.getUiSnapshot().peers.some((p) => p.peerId === skewedRoom.id))
+
+    const skewedRtt = await roomA.pingPeer(skewedRoom.id)
+    expect(skewedRtt).not.toBeNull()
+    const skewedInfo = roomA.getUiSnapshot().peers.find((p) => p.peerId === skewedRoom.id)!
+    expect(skewedInfo.clockOffsetMs).not.toBeNull()
+    expect(Math.abs(skewedInfo.clockOffsetMs!)).toBeGreaterThan(45_000)
+
+    // Non-player (Lobby) peer attempting to spoof nw-combat events must be rejected by roomA
+    const skewedCombat = createCodecChannel(skewedRoom, 'nw-combat', jsonCodec(isWireCombatEvent), {
+      delivery: 'reliable'
+    })
+    skewedCombat.send({
+      kind: 'hit',
+      eventSeq: 1,
+      victimPeerId: roomA.selfPeerId,
+      victimSlot: 0,
+      victimLifeId: 1,
+      powered: true
+    })
+    await flushAsync(8)
+    expect(roomA.drainIncomingEvents()).toEqual({ hits: [], sats: [] })
+
+    // 4. Raw hanging player peer (holds Slot 2, never replies to nw-ping):
+    //    advancing > 4500 ms proves responding Bravo stays silent === false (heartbeat keeps it alive!),
+    //    while hanging peer hits 3000 ms RPC timeout cleanly (resolves null) AND transitions to silent === true!
+    const hangingRoom = joinRoom(invite.room, {
+      appId: 'netwars-206',
+      signaling: net.signaling,
+      RTCPeerConnection: net.RTCPeerConnection
+    })
+    const hangingPresence = createPeerState<PilotPresence>(hangingRoom, 'nw-presence', {
+      delivery: 'reliable',
+      codec: jsonCodec(isPilotPresence),
+      initial: {
+        v: PROTO_VERSION,
+        hz: 18,
+        name: 'Hanging',
+        role: 'player',
+        slot: 2,
+        claimSeq: 50,
+        away: false
+      }
+    })
+    const hangingRpc = createRpc<PingReq, PingRes>(hangingRoom, 'nw-ping', {
+      requestCodec: jsonCodec(isPingReq),
+      responseCodec: jsonCodec(isPingRes)
+    })
+    hangingRpc.handle(() => new Promise<PingRes>(() => {}))
+    await waitUntil(
+      () =>
+        roomA.getUiSnapshot().peers.some(
+          (p) => p.peerId === hangingRoom.id && p.role === 'player' && p.slot === 2
+        )
+    )
+
+    const timeoutPing = roomA.pingPeer(hangingRoom.id)
+    await vi.advanceTimersByTimeAsync(4600)
+    await flushAsync(8)
+    expect(await timeoutPing).toBeNull()
+
+    const snapAfterSilence = roomA.getUiSnapshot()
+    expect(snapAfterSilence.peers.find((p) => p.peerId === roomB.selfPeerId)?.silent).toBe(false)
+    expect(snapAfterSilence.peers.find((p) => p.peerId === hangingRoom.id)?.silent).toBe(true)
+
+    // 5. Mid-call disconnect ('disconnected') & room.leave() ('aborted'/'closed') resolve cleanly to null
+    const disconnectPing = roomA.pingPeer(hangingRoom.id)
+    hangingRpc.close()
+    hangingPresence.close()
+    hangingRoom.leave()
+    await flushAsync(8)
+    expect(await disconnectPing).toBeNull()
+
+    const leavePing = roomA.pingPeer(roomB.selfPeerId)
+    roomA.leave()
+    expect(await leavePing).toBeNull()
+
+    skewedRpc.close()
+    skewedPresence.close()
+    skewedRoom.leave()
+    roomB.leave()
     await flushAsync(8)
   })
 

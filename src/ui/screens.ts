@@ -39,7 +39,7 @@ import {
   generateRoomPassword
 } from '../net/invite'
 import type { MicStatus } from '@dimchansky/meshpost/voice'
-import type { RoomUiSnapshot } from '../net/room'
+import type { PeerInfo, RoomUiSnapshot } from '../net/room'
 import type { MenuModelSlot } from '../render/renderer'
 
 /** Format KeyboardEvent.code strings into concise retro key labels (side-aware for Shift/Ctrl). */
@@ -120,6 +120,7 @@ export interface UiCallbacks {
   onMpReturnToLobby(): void
   onMpToggleMic(): void
   onMpUnlockVoice(): void
+  onMpPingPeer(peerId: string): Promise<number | null>
   onRegeneratePilotIdentity(): Promise<void>
   // Mobile / Gyroscope callbacks
   onRequestGyroPermission(): void
@@ -150,6 +151,33 @@ function formatMicLabel(status: MicStatus, upper = false): string {
   return `${prefix}: OFF`
 }
 
+function formatPeerRoleLabel(p: PeerInfo): string {
+  return !p.compatible
+    ? `Incompatible (${p.incompatibleReason ?? 'mismatch'})`
+    : p.role === 'player'
+      ? `Ship ${p.slot + 1}${p.away ? ' (Away)' : ''}`
+      : p.role === 'spectator'
+        ? 'Spectator'
+        : 'Lobby'
+}
+
+function formatPeerNetLabel(p: PeerInfo): string {
+  const rttLabel = p.rttMs !== null ? `${p.rttMs} ms` : '…'
+  const routeLabel = p.route === 'relay' ? 'Relay' : p.route === 'direct' ? 'Direct' : '—'
+  return `${routeLabel} · ${rttLabel}`
+}
+
+function syncPeerClockBadge(clockEl: HTMLElement, clockOffsetMs: number | null): void {
+  const skewed = clockOffsetMs !== null && Math.abs(clockOffsetMs) > 45_000
+  clockEl.style.display = skewed ? 'inline-block' : 'none'
+  if (skewed && clockOffsetMs !== null) {
+    const secs = Math.round(Math.abs(clockOffsetMs) / 1000)
+    clockEl.title = `Peer clock differs by ~${secs}s (may prevent encrypted room decryption)`
+  } else {
+    clockEl.title = ''
+  }
+}
+
 export class GameUi {
   private readonly root: HTMLDivElement
   private readonly banner: HTMLDivElement
@@ -171,6 +199,15 @@ export class GameUi {
   private mpMicBtnUpper = false
   private mpVoiceUnlockBtnEl: HTMLButtonElement | null = null
   private mpPeerVoiceEls = new Map<string, HTMLElement>()
+  private mpLobbyStructureKey: string | null = null
+  private mpPeerCardEls = new Map<
+    string,
+    {
+      roleEl: HTMLElement
+      netEl: HTMLElement
+      clockEl: HTMLElement
+    }
+  >()
   private mpClaimPromptBtn: HTMLButtonElement | null = null
   private modal: ModalView = 'none'
   private settingsTab: SettingsTab = 'general'
@@ -360,6 +397,51 @@ export class GameUi {
       const msg = snap.notice || snap.voice.micError?.message || ''
       this.mpNameNoticeEl.textContent = msg
       this.mpNameNoticeEl.style.display = msg ? 'block' : 'none'
+    }
+    this.updateMpVoiceUi(snap)
+    return true
+  }
+
+  private computeMpLobbyStructureKey(mp: MultiplayerUiState, snap: RoomUiSnapshot): string {
+    const slotsKey = snap.slots.map((s) => (s ? `${s.peerId}:${s.name}` : '')).join('|')
+    const peersKey = snap.peers.map((p) => `${p.peerId}:${p.name}:${p.userId ?? ''}`).join('|')
+    return [
+      snap.roomName,
+      snap.signalingMode,
+      snap.signalingState,
+      snap.encrypted ? '1' : '0',
+      snap.privateTopic ? '1' : '0',
+      snap.turnStatus,
+      snap.turnMessage ?? '',
+      mp.error ?? '',
+      mp.inviteUrl,
+      snap.discoveryReady ? '1' : '0',
+      snap.selfRole,
+      slotsKey,
+      this.mpPeersExpanded ? '1' : '0',
+      peersKey
+    ].join('\x1f')
+  }
+
+  /**
+   * Patch Lobby peer metrics (role, route/RTT, clock-skew badge) and voice UI in-place
+   * when structural Lobby state has not changed, preventing 1 Hz DOM churn and preserving
+   * active interactions such as clicking a peer's Ping button.
+   */
+  updateMpPeersUi(snap: RoomUiSnapshot): boolean {
+    const mp = this.getMpState()
+    if (!mp || mp.view !== 'lobby' || this.modal !== 'none' || this.mpLobbyStructureKey === null) {
+      return false
+    }
+    if (this.computeMpLobbyStructureKey(mp, snap) !== this.mpLobbyStructureKey) {
+      return false
+    }
+    for (const p of snap.peers) {
+      const card = this.mpPeerCardEls.get(p.peerId)
+      if (!card) continue
+      card.roleEl.textContent = formatPeerRoleLabel(p)
+      card.netEl.textContent = formatPeerNetLabel(p)
+      syncPeerClockBadge(card.clockEl, p.clockOffsetMs)
     }
     this.updateMpVoiceUi(snap)
     return true
@@ -611,6 +693,8 @@ export class GameUi {
     this.mpMicBtnUpper = false
     this.mpVoiceUnlockBtnEl = null
     this.mpPeerVoiceEls.clear()
+    this.mpLobbyStructureKey = null
+    this.mpPeerCardEls.clear()
     this.mpClaimPromptBtn = null
 
     if (this.modal === 'settings') {
@@ -1151,6 +1235,7 @@ export class GameUi {
     }
 
     // Step 2: Authentic 3D Multiplayer Lobby (lobby_select_slot, src/players.c L249-373)
+    this.mpLobbyStructureKey = this.computeMpLobbyStructureKey(mp, snap)
     const screen = el('div', 'nw-retro-screen nw-retro-mp-lobby')
 
     const menubar = el('div', 'nw-retro-menubar')
@@ -1345,28 +1430,18 @@ export class GameUi {
       } else {
         const speakingSet = new Set(snap.voice.speakingPeers)
         const remoteSet = new Set(snap.voice.remotePeers)
-        const table = el('table', 'nw-stats nw-mp-peers-table')
-        const thead = document.createElement('thead')
-        thead.innerHTML = '<tr><th>Pilot</th><th>Role</th><th>Route / RTT</th></tr>'
-        table.appendChild(thead)
-        const tbody = document.createElement('tbody')
+        const list = el('div', 'nw-mp-peer-list')
         for (const p of snap.peers) {
-          const roleLabel = !p.compatible
-            ? `Incompatible (${p.incompatibleReason ?? 'mismatch'})`
-            : p.role === 'player'
-              ? `Ship ${p.slot + 1}${p.away ? ' (Away)' : ''}`
-              : p.role === 'spectator'
-                ? 'Spectator'
-                : 'Lobby'
-          const rttLabel = p.rttMs !== null ? `${p.rttMs} ms` : '…'
-          const routeLabel = p.route === 'relay' ? 'Relay' : p.route === 'direct' ? 'Direct' : '—'
-          const tr = document.createElement('tr')
-          const tdName = document.createElement('td')
-          tdName.appendChild(document.createTextNode(p.name))
+          const card = el('div', 'nw-mp-peer-card')
+          card.dataset.peerId = p.peerId
+
+          const main = el('div', 'nw-mp-peer-main')
+          const nameSpan = el('span', 'nw-mp-peer-name', p.name)
+          main.appendChild(nameSpan)
           if (p.userId) {
             const verifiedBadge = el('span', 'nw-peer-verified', ' ✓')
             verifiedBadge.title = `Verified ECDSA P-256 ID: ${p.userId}`
-            tdName.appendChild(verifiedBadge)
+            main.appendChild(verifiedBadge)
           }
           const voiceSpan = el(
             'span',
@@ -1375,14 +1450,42 @@ export class GameUi {
           )
           voiceSpan.dataset.voicePeer = p.peerId
           this.mpPeerVoiceEls.set(p.peerId, voiceSpan)
-          tdName.appendChild(voiceSpan)
-          tr.appendChild(tdName)
-          tr.appendChild(el('td', '', roleLabel))
-          tr.appendChild(el('td', '', `${routeLabel} · ${rttLabel}`))
-          tbody.appendChild(tr)
+          main.appendChild(voiceSpan)
+
+          const roleEl = el('span', 'nw-mp-peer-role', formatPeerRoleLabel(p))
+          main.appendChild(roleEl)
+          card.appendChild(main)
+
+          const meta = el('div', 'nw-mp-peer-meta')
+          const clockEl = el('span', 'nw-badge nw-badge-warn nw-peer-clock-warn', '⚠ Clock')
+          syncPeerClockBadge(clockEl, p.clockOffsetMs)
+          meta.appendChild(clockEl)
+
+          const netEl = el('span', 'nw-mp-peer-net', formatPeerNetLabel(p))
+          meta.appendChild(netEl)
+
+          const pingBtn = el('button', 'nw-btn nw-btn-sm nw-peer-ping-btn', 'Ping') as HTMLButtonElement
+          pingBtn.type = 'button'
+          pingBtn.dataset.menuUtility = 'true'
+          pingBtn.dataset.testid = `mp-ping-${p.peerId}`
+          pingBtn.addEventListener('click', () => {
+            if (pingBtn.disabled) return
+            pingBtn.disabled = true
+            pingBtn.textContent = '...'
+            void this.callbacks.onMpPingPeer(p.peerId).finally(() => {
+              if (pingBtn.isConnected) {
+                pingBtn.disabled = false
+                pingBtn.textContent = 'Ping'
+              }
+            })
+          })
+          meta.appendChild(pingBtn)
+          card.appendChild(meta)
+
+          this.mpPeerCardEls.set(p.peerId, { roleEl, netEl, clockEl })
+          list.appendChild(card)
         }
-        table.appendChild(tbody)
-        peersBar.appendChild(table)
+        peersBar.appendChild(list)
       }
     }
     footer.appendChild(peersBar)

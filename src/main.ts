@@ -247,8 +247,10 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     } else if (mpUi.view === 'lobby' && !ui.hasOpenModal) {
       const active = document.activeElement
       const editingInput =
-        active instanceof HTMLInputElement && active.closest('.nw-overlay-root') !== null
-      if (!editingInput) {
+        active instanceof HTMLInputElement &&
+        (active.type === 'text' || active.type === 'password' || active.type === 'url') &&
+        active.closest('.nw-overlay-root') !== null
+      if (!editingInput && !ui.updateMpPeersUi(snap)) {
         ui.render()
       }
     } else if (mpUi.view === 'flight_menu' && !ui.hasOpenModal) {
@@ -550,6 +552,9 @@ const ui = new GameUi(
     onMpUnlockVoice() {
       audio.unlock()
       mpRoom?.unlockVoicePlayback()
+    },
+    onMpPingPeer(peerId: string) {
+      return mpRoom ? mpRoom.pingPeer(peerId) : Promise.resolve(null)
     },
     async onRegeneratePilotIdentity() {
       await regeneratePilotIdentity()
