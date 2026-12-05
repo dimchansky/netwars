@@ -6,12 +6,17 @@ function installFakeWindowAudio(initialState: AudioContextState | 'interrupted' 
   let resumeCalls = 0
   let closeCalls = 0
   let createdCount = 0
+  let currentTime = 0
+  let deferredResume: (() => void) | null = null
+  const gainEvents: { value: number; time: number }[] = []
 
   class FakeAudioContext {
-    currentTime = 1.0
     destination = {}
     constructor() {
       createdCount += 1
+    }
+    get currentTime() {
+      return currentTime
     }
     get state() {
       return state
@@ -28,14 +33,35 @@ function installFakeWindowAudio(initialState: AudioContextState | 'interrupted' 
     }
     createGain() {
       return {
-        gain: { value: 0, cancelScheduledValues: () => {}, setValueAtTime: () => {} },
+        gain: {
+          value: 0,
+          cancelScheduledValues: (t: number) => {
+            for (let i = gainEvents.length - 1; i >= 0; i--) {
+              if (gainEvents[i]!.time >= t) gainEvents.splice(i, 1)
+            }
+          },
+          setValueAtTime: (value: number, time: number) => {
+            gainEvents.push({ value, time })
+          }
+        },
         connect: () => {},
         disconnect: () => {}
       }
     }
-    async resume() {
+    resume() {
       resumeCalls += 1
+      if (deferredResume) {
+        return new Promise<void>((resolve) => {
+          const prev = deferredResume!
+          deferredResume = () => {
+            state = 'running'
+            prev()
+            resolve()
+          }
+        })
+      }
       state = 'running'
+      return Promise.resolve()
     }
     async close() {
       closeCalls += 1
@@ -43,19 +69,38 @@ function installFakeWindowAudio(initialState: AudioContextState | 'interrupted' 
     }
   }
 
+  let intervalCb: (() => void) | null = null
   const audioSession = { type: 'auto' as string }
   vi.stubGlobal('window', {
     AudioContext: FakeAudioContext,
-    setInterval: () => 1,
-    clearInterval: () => {}
+    setInterval: (fn: () => void) => {
+      intervalCb = fn
+      return 1
+    },
+    clearInterval: () => {
+      intervalCb = null
+    }
   })
   vi.stubGlobal('navigator', { audioSession })
 
   return {
     audioSession,
+    gainEvents,
     setState: (s: AudioContextState | 'interrupted') => {
       state = s
     },
+    setCurrentTime: (t: number) => {
+      currentTime = t
+    },
+    enableDeferredResume: () => {
+      deferredResume = () => {}
+    },
+    resolveResume: () => {
+      const fn = deferredResume
+      deferredResume = null
+      fn?.()
+    },
+    tickScheduler: () => intervalCb?.(),
     resumeCalls: () => resumeCalls,
     closeCalls: () => closeCalls,
     createdCount: () => createdCount
@@ -109,5 +154,36 @@ describe('audio/retro RetroAudioBackend (iOS Safari unlock & audioSession)', () 
     backend.dispose()
     expect(backend.isRunning()).toBe(false)
     expect(env.closeCalls()).toBe(1)
+  })
+
+  it('deduplicates concurrent resume() calls on first tap and never leaves a stuck non-zero gain after short chime', async () => {
+    const env = installFakeWindowAudio('suspended')
+    env.enableDeferredResume()
+    const backend = new RetroAudioBackend()
+
+    // Simulate iOS first tap on Single Player: pointerdown + touchend + click + playEffect(4, 32)
+    backend.unlock()
+    backend.unlock()
+    backend.unlock()
+    backend.playEffect(4, 32)
+    expect(env.resumeCalls()).toBe(1)
+
+    // Resume resolves at currentTime = 0, then clock advances through the 6-note chime (~330ms)
+    env.resolveResume()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    for (let t = 0.02; t <= 0.5; t += 0.02) {
+      env.setCurrentTime(t)
+      env.tickScheduler()
+    }
+
+    // Final scheduled gain event must be 0 (silence), with no stale future non-zero gain
+    expect(env.gainEvents.length).toBeGreaterThan(0)
+    const maxTime = Math.max(...env.gainEvents.map((e) => e.time))
+    const lastEvents = env.gainEvents.filter((e) => Math.abs(e.time - maxTime) < 1e-6)
+    expect(lastEvents[lastEvents.length - 1]!.value).toBe(0)
+
+    backend.dispose()
   })
 })

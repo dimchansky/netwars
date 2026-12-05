@@ -28,6 +28,7 @@ export class RetroAudioBackend implements AudioBackend {
   private nextTickTime = 0
   private timerId: number | null = null
   private isAudible = false
+  private resuming = false
 
   isRunning(): boolean {
     return this.ctx !== null && this.ctx.state === 'running'
@@ -63,16 +64,28 @@ export class RetroAudioBackend implements AudioBackend {
     }
     const ctx = this.ctx
     const state = ctx.state as AudioContextState | 'interrupted'
-    if (state !== 'running' && state !== 'closed') {
+    if (state !== 'running' && state !== 'closed' && !this.resuming) {
+      this.resuming = true
       void ctx
         .resume()
-        .then(() => {
-          if (this.ctx === ctx && ctx.state === 'running') {
-            this.nextTickTime = ctx.currentTime
-            this.scheduleAhead()
+        .then(
+          () => {
+            if (this.ctx === ctx) {
+              this.resuming = false
+              if (ctx.state === 'running') {
+                if (this.nextTickTime < ctx.currentTime) {
+                  this.nextTickTime = ctx.currentTime
+                }
+                this.scheduleAhead()
+              }
+            }
+          },
+          () => {
+            if (this.ctx === ctx) {
+              this.resuming = false
+            }
           }
-        })
-        .catch(() => {})
+        )
     }
   }
 
@@ -136,6 +149,7 @@ export class RetroAudioBackend implements AudioBackend {
     this.osc = null
     this.gain = null
     this.ctx = null
+    this.resuming = false
   }
 
   private silenceNow(): void {
@@ -169,6 +183,7 @@ export class RetroAudioBackend implements AudioBackend {
         this.gain.gain.setValueAtTime(BASE_GAIN * this.volume, this.nextTickTime)
         this.isAudible = true
       } else if (this.isAudible) {
+        this.gain.gain.cancelScheduledValues(this.nextTickTime)
         this.gain.gain.setValueAtTime(0, this.nextTickTime)
         this.isAudible = false
       }

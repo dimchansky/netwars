@@ -729,6 +729,7 @@ mouse.onPointerUnlockDuringFlight = () => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    audio.setPaused(true)
     if (mpRoom) {
       hiddenSinceMs = Date.now()
       mpRoom.setAway(true)
@@ -738,6 +739,7 @@ document.addEventListener('visibilitychange', () => {
       ui.render()
     }
   } else {
+    syncCaptureState()
     if (settings.soundEnabled && !audio.isRunning()) {
       audio.unlock()
     }
