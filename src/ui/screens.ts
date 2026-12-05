@@ -2141,6 +2141,23 @@ export class GameUi {
       nameInp.dataset.testid = 'settings-callsign'
       body.appendChild(nameField)
 
+      const wsField = textField(
+        'Signaling WS URL',
+        s.wsRelayUrl,
+        'wss://... (optional custom relay)',
+        (v) =>
+          this.callbacks.onUpdateSettings({
+            ...this.getSettings(),
+            wsRelayUrl: v.trim().slice(0, 256)
+          })
+      )
+      const wsInp = wsField.querySelector('input')!
+      wsInp.maxLength = 256
+      wsInp.autocapitalize = 'none'
+      wsInp.spellcheck = false
+      wsInp.dataset.testid = 'settings-ws-url'
+      body.appendChild(wsField)
+
       const urlField = textField('TURN Broker URL', s.turnBrokerUrl, 'https://...', (v) =>
         this.callbacks.onUpdateSettings({
           ...this.getSettings(),
@@ -2148,6 +2165,8 @@ export class GameUi {
         })
       )
       const urlInp = urlField.querySelector('input')!
+      urlInp.autocapitalize = 'none'
+      urlInp.spellcheck = false
       urlInp.dataset.testid = 'settings-turn-url'
       body.appendChild(urlField)
 
@@ -2171,6 +2190,7 @@ export class GameUi {
         this.callbacks.onUpdateSettings({
           ...this.getSettings(),
           playerName: nameInp.value.trim().slice(0, 16) || 'Pilot',
+          wsRelayUrl: wsInp.value.trim().slice(0, 256),
           turnBrokerUrl: urlInp.value.trim(),
           turnAccessKey: keyInp.value.trim()
         })

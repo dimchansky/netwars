@@ -26,6 +26,7 @@ import {
   generateRoomPassword,
   isValidRoomName,
   parseInviteHash,
+  validateWsRelayUrl,
   type InviteParams
 } from './net/invite'
 import { NetWarsRoom } from './net/room'
@@ -185,12 +186,16 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
       ? invite.turnKey || undefined
       : invite.turnKey || settings.turnAccessKey || undefined
 
+  const rawWsUrl =
+    invite.mode === 'tab' ? undefined : invite.wsUrl || settings.wsRelayUrl || undefined
+  const validWsUrl = rawWsUrl ? (validateWsRelayUrl(rawWsUrl) ?? undefined) : undefined
   const cleanPassword = invite.password?.trim().slice(0, 64) || undefined
 
   const normalizedInvite: InviteParams = {
     room: invite.room,
     mode: invite.mode,
     ...(cleanPassword ? { password: cleanPassword } : {}),
+    ...(validWsUrl ? { wsUrl: validWsUrl } : {}),
     ...(effectiveTurnUrl ? { turnUrl: effectiveTurnUrl } : {}),
     ...(effectiveTurnKey ? { turnKey: effectiveTurnKey } : {})
   }
@@ -254,7 +259,7 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
   }
 
   try {
-    await room.connect(effectiveTurnUrl, effectiveTurnKey)
+    await room.connect(effectiveTurnUrl, effectiveTurnKey, rawWsUrl)
     if (mpRoom !== room || !mpUi) {
       room.leave()
       return

@@ -34,6 +34,7 @@ export interface UserSettings {
   voiceVolume: number
   voiceDeafened: boolean
   playerName: string
+  wsRelayUrl: string
   turnBrokerUrl: string
   turnAccessKey: string
   // Phase 8: Persisted multiplayer lobby room preferences
@@ -65,6 +66,7 @@ export function defaultSettings(): UserSettings {
     voiceVolume: 1.0,
     voiceDeafened: false,
     playerName: 'Pilot',
+    wsRelayUrl: '',
     turnBrokerUrl: '',
     turnAccessKey: '',
     lastRoomName: '',
@@ -169,6 +171,8 @@ export function loadSettings(): UserSettings {
         typeof parsed.playerName === 'string' && parsed.playerName.trim().length > 0
           ? parsed.playerName.trim().slice(0, 16)
           : defaults.playerName,
+      wsRelayUrl:
+        typeof parsed.wsRelayUrl === 'string' ? parsed.wsRelayUrl.trim().slice(0, 256) : '',
       turnBrokerUrl: typeof parsed.turnBrokerUrl === 'string' ? parsed.turnBrokerUrl.trim() : '',
       turnAccessKey: typeof parsed.turnAccessKey === 'string' ? parsed.turnAccessKey.trim() : '',
       lastRoomName:

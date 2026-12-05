@@ -1,16 +1,26 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { withLocalTabs } from '@dimchansky/meshpost/combine'
 import { joinRoom, type RTCPeerConnectionConstructor } from '@dimchansky/meshpost/room'
-import type { Discovery, Signaling, SignalingState } from '@dimchansky/meshpost/signaling'
+import type {
+  Discovery,
+  Signaling,
+  SignalingErrorCode,
+  SignalingState,
+  WebSocketConstructor
+} from '@dimchansky/meshpost/signaling'
 import { tabSignaling } from '@dimchansky/meshpost/tabs'
 import { fetchTurnCredentials } from '@dimchansky/meshpost/turn'
 import { createVoice } from '@dimchansky/meshpost/voice'
 import {
   buildInviteUrl,
+  HOSTED_ORIGIN,
+  HOSTED_WS_RELAYS,
   isValidRoomName,
-  parseInviteHash
+  parseInviteHash,
+  validateWsRelayUrl
 } from '../../src/net/invite'
 import { formatRoomError } from '../../src/net/room'
+import { resolveNetWarsSignaling } from '../../src/net/signaling'
 
 describe('net/invite URL fragment codec', () => {
   it('validates room names against meshpost pattern', () => {
@@ -67,6 +77,74 @@ describe('net/invite URL fragment codec', () => {
     const parsed = parseInviteHash('#room=invalid%20room!')
     expect(parsed.invite).toBeNull()
     expect(parsed.error).toMatch(/Invalid room name/i)
+  })
+
+  it('validates WS relay URLs (preserving ?token=, stripping ?room=, rejecting # fragments & non-loopback ws://)', () => {
+    expect(validateWsRelayUrl('wss://relay.example.com/ws?token=sec-123&room=stale')).toBe(
+      'wss://relay.example.com/ws?token=sec-123'
+    )
+    expect(validateWsRelayUrl('ws://localhost:8787/ws')).toBe('ws://localhost:8787/ws')
+    expect(validateWsRelayUrl('ws://127.0.0.1:4173/ws')).toBe('ws://127.0.0.1:4173/ws')
+    expect(validateWsRelayUrl('ws://[::1]:4173/ws')).toBe('ws://[::1]:4173/ws')
+
+    expect(validateWsRelayUrl('')).toBeNull()
+    expect(validateWsRelayUrl('   ')).toBeNull()
+    expect(validateWsRelayUrl('ws://relay.example.com/ws')).toBeNull()
+    expect(validateWsRelayUrl('https://relay.example.com/ws')).toBeNull()
+    expect(validateWsRelayUrl('wss://user:pass@relay.example.com/ws')).toBeNull()
+    expect(validateWsRelayUrl('wss://relay.example.com/ws#frag')).toBeNull()
+    expect(validateWsRelayUrl('wss://relay.example.com/ws#')).toBeNull()
+    expect(validateWsRelayUrl('wss://relay.example.com/' + 'a'.repeat(260))).toBeNull()
+  })
+
+  it('round-trips custom wsUrl in #c=, omits built-in HOSTED_WS_RELAYS and m=tab wsUrl, and rejects invalid ws', () => {
+    const customUrl = buildInviteUrl('https://example.com/netwars/', {
+      room: 'dogfight-ws',
+      mode: 'mqtt',
+      wsUrl: 'wss://custom-relay.example.com/ws?token=abc'
+    })
+    expect(parseInviteHash(new URL(customUrl).hash).invite).toEqual({
+      room: 'dogfight-ws',
+      password: undefined,
+      mode: 'mqtt',
+      wsUrl: 'wss://custom-relay.example.com/ws?token=abc'
+    })
+
+    // Built-in hosted WS relay is never redundantly encoded into #c=
+    const hostedInviteUrl = buildInviteUrl('https://dimchansky.github.io/netwars/', {
+      room: 'hosted-room',
+      mode: 'mqtt',
+      wsUrl: HOSTED_WS_RELAYS[0]
+    })
+    expect(parseInviteHash(new URL(hostedInviteUrl).hash).invite).toEqual({
+      room: 'hosted-room',
+      password: undefined,
+      mode: 'mqtt'
+    })
+
+    // Crafted #c= with m=tab + ws ignores wsUrl cleanly
+    const craftedTab =
+      '#c=' +
+      btoa(JSON.stringify({ r: 'tab-room', m: 'tab', ws: 'wss://custom-relay.example.com/ws' }))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '')
+    expect(parseInviteHash(craftedTab).invite).toEqual({
+      room: 'tab-room',
+      password: undefined,
+      mode: 'tab'
+    })
+
+    // Invalid ws in #c= returns descriptive error
+    const badWs =
+      '#c=' +
+      btoa(JSON.stringify({ r: 'bad-ws', ws: 'http://insecure.example.com' }))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '')
+    const parsedBad = parseInviteHash(badWs)
+    expect(parsedBad.invite).toBeNull()
+    expect(parsedBad.error).toMatch(/Invalid Signaling WS URL/i)
   })
 })
 
@@ -183,6 +261,155 @@ describe('@dimchansky/meshpost 0.4.1 subpath & constructor DI integration', () =
     // After room.leave(), voice is auto-closed so further mutations are no-ops
     voice.setVolume(0.2)
     expect(voice.volume).toBe(0.5)
+  })
+
+  it('resolveNetWarsSignaling gates Cloudflare WS fast-path by origin, isolates invalid customWsUrl, and pools Nostr :443 failover', async () => {
+    const openedUrls: string[] = []
+
+    const MockWebSocket = class {
+      static readonly CONNECTING = 0
+      static readonly OPEN = 1
+      static readonly CLOSING = 2
+      static readonly CLOSED = 3
+      readyState = 0
+      binaryType = 'arraybuffer'
+      onopen: ((ev: unknown) => void) | null = null
+      onmessage: ((ev: { data: unknown }) => void) | null = null
+      onerror: ((ev: unknown) => void) | null = null
+      onclose: ((ev: unknown) => void) | null = null
+
+      constructor(public readonly url: string) {
+        openedUrls.push(url)
+        queueMicrotask(() => {
+          if (this.readyState !== 0) return
+          // Simulate corporate Wi-Fi blocking MQTT brokers while port-443 Nostr succeeds
+          if (url.includes('mqtt') || url.includes('emqx') || url.includes('hivemq') || url.includes('mosquitto')) {
+            this.readyState = 3
+            this.onerror?.({ type: 'error' })
+            this.onclose?.({ type: 'close' })
+            return
+          }
+          this.readyState = 1
+          this.onopen?.({ type: 'open' })
+        })
+      }
+
+      send(data: unknown): void {
+        if (typeof data !== 'string') return
+        // Reply EOSE to NIP-01 Nostr REQ so nostrSignaling transitions online
+        if (data.startsWith('["REQ"')) {
+          const parsed = JSON.parse(data) as [string, string]
+          const subId = parsed[1]
+          queueMicrotask(() => {
+            if (this.readyState === 1) {
+              this.onmessage?.({ data: JSON.stringify(['EOSE', subId]) })
+            }
+          })
+        } else if (data.includes('"type":"join"')) {
+          queueMicrotask(() => {
+            if (this.readyState === 1) {
+              this.onmessage?.({ data: JSON.stringify({ type: 'roster', peers: [] }) })
+            }
+          })
+        }
+      }
+
+      close(): void {
+        this.readyState = 3
+      }
+    } as unknown as WebSocketConstructor
+
+    // 1. Hosted GitHub Pages origin includes wss://meshpost-ws-relay.dimchansky.workers.dev/ws
+    const statesHosted: SignalingState[] = []
+    const errorsHosted: SignalingErrorCode[] = []
+    const hosted = resolveNetWarsSignaling({
+      mode: 'mqtt',
+      currentOrigin: HOSTED_ORIGIN,
+      WebSocket: MockWebSocket
+    })
+    expect(hosted.warning).toBeNull()
+    const sessionHosted = hosted.signaling({
+      appId: 'netwars-206',
+      room: 'pool-hosted',
+      self: '00000000-0000-4000-8000-000000000010',
+      status: (s) => statesHosted.push(s),
+      error: (code) => errorsHosted.push(code),
+      roster: () => {},
+      receive: () => {}
+    })
+    try {
+      for (let i = 0; i < 8; i++) await Promise.resolve()
+      expect(
+        openedUrls.some((u) => u.startsWith('wss://meshpost-ws-relay.dimchansky.workers.dev/ws?room='))
+      ).toBe(true)
+      expect(statesHosted).toContain('online')
+      // Even though all MQTT brokers failed, pooled Nostr/WS prevented any false 'signaling-error'!
+      expect(errorsHosted).toEqual([])
+    } finally {
+      sessionHosted.close()
+    }
+
+    // 2. Localhost origin omits HOSTED_WS_RELAYS and fault-isolates invalid customWsUrl
+    openedUrls.length = 0
+    const statesLocal: SignalingState[] = []
+    const errorsLocal: SignalingErrorCode[] = []
+    const local = resolveNetWarsSignaling({
+      mode: 'mqtt',
+      currentOrigin: 'http://localhost:5173',
+      customWsUrl: 'http://not-a-ws-url.example.com',
+      WebSocket: MockWebSocket
+    })
+    expect(local.warning).toMatch(/Ignored invalid Signaling WS URL/i)
+    const sessionLocal = local.signaling({
+      appId: 'netwars-206',
+      room: 'pool-local',
+      self: '00000000-0000-4000-8000-000000000011',
+      status: (s) => statesLocal.push(s),
+      error: (code) => errorsLocal.push(code),
+      roster: () => {},
+      receive: () => {}
+    })
+    try {
+      for (let i = 0; i < 8; i++) await Promise.resolve()
+      expect(
+        openedUrls.some((u) => u.includes('meshpost-ws-relay.dimchansky.workers.dev'))
+      ).toBe(false)
+      // Port-443 Nostr alone brings the pool online with zero signaling-error
+      expect(statesLocal).toContain('online')
+      expect(errorsLocal).toEqual([])
+    } finally {
+      sessionLocal.close()
+    }
+
+    // 3. Valid customWsUrl on HOSTED_ORIGIN prepends custom WS URL and deduplicates HOSTED_WS_RELAYS
+    openedUrls.length = 0
+    const customHosted = resolveNetWarsSignaling({
+      mode: 'mqtt',
+      currentOrigin: HOSTED_ORIGIN,
+      customWsUrl: 'wss://custom.example.com/ws?token=xyz',
+      WebSocket: MockWebSocket
+    })
+    expect(customHosted.warning).toBeNull()
+    const sessionCustom = customHosted.signaling({
+      appId: 'netwars-206',
+      room: 'pool-custom',
+      self: '00000000-0000-4000-8000-000000000012',
+      status: () => {},
+      error: () => {},
+      roster: () => {},
+      receive: () => {}
+    })
+    try {
+      for (let i = 0; i < 4; i++) await Promise.resolve()
+      const customIdx = openedUrls.findIndex((u) => u.startsWith('wss://custom.example.com/ws?token=xyz'))
+      const hostedIdx = openedUrls.findIndex((u) =>
+        u.startsWith('wss://meshpost-ws-relay.dimchansky.workers.dev/ws?room=')
+      )
+      expect(customIdx).toBeGreaterThanOrEqual(0)
+      expect(hostedIdx).toBeGreaterThan(customIdx)
+    } finally {
+      sessionCustom.close()
+    }
   })
 })
 

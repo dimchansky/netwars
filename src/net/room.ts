@@ -11,8 +11,6 @@
  */
 
 import { createChannel, type Channel } from '@dimchansky/meshpost/channel'
-import { withLocalTabs } from '@dimchansky/meshpost/combine'
-import { mqttSignaling } from '@dimchansky/meshpost/mqtt'
 import {
   joinRoom,
   type PeerRoute,
@@ -26,7 +24,6 @@ import type {
   SignalingState,
   WebSocketConstructor
 } from '@dimchansky/meshpost/signaling'
-import { tabSignaling } from '@dimchansky/meshpost/tabs'
 import { fetchTurnCredentials } from '@dimchansky/meshpost/turn'
 import {
   createVoice,
@@ -50,6 +47,7 @@ import {
   type RoomStepRateHz,
   type SignalingMode
 } from './invite'
+import { resolveNetWarsSignaling } from './signaling'
 import {
   decodeReliable,
   decodeUnreliable,
@@ -256,7 +254,11 @@ export class NetWarsRoom {
     return this.selfSlot
   }
 
-  async connect(turnBrokerUrl?: string, turnAccessKey?: string): Promise<void> {
+  async connect(
+    turnBrokerUrl?: string,
+    turnAccessKey?: string,
+    customWsRelayUrl?: string
+  ): Promise<void> {
     if (this.left) return
     if (this.invite.mode === 'mqtt' && this.invite.password && !canEncryptOverMqtt()) {
       throw new Error(
@@ -299,13 +301,16 @@ export class NetWarsRoom {
           : undefined
     this.encrypted = Boolean(usePassword)
 
-    const signaling =
-      this.deps?.signaling ??
-      (this.invite.mode === 'tab'
-        ? tabSignaling()
-        : withLocalTabs(
-            mqttSignaling(this.deps?.WebSocket ? { WebSocket: this.deps.WebSocket } : undefined)
-          ))
+    const { signaling, warning } = resolveNetWarsSignaling({
+      mode: this.invite.mode,
+      customWsUrl: customWsRelayUrl ?? this.invite.wsUrl,
+      WebSocket: this.deps?.WebSocket,
+      injectedSignaling: this.deps?.signaling
+    })
+    if (warning && !this.notice) {
+      this.notice = warning
+      this.noticeCode = null
+    }
 
     const room = joinRoom(this.invite.room, {
       appId: 'netwars-206',

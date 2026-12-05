@@ -176,15 +176,18 @@ test.describe('Mobile UX & Touch Controls', () => {
     await page.getByTestId('settings-tab-controls').click()
     await expect(page.getByTestId('keybind-fire')).not.toHaveText('Press a key...')
 
-    // Switch to Network: type callsign and immediately click DONE without blurring -> persists!
+    // Switch to Network: type callsign + WS URL and immediately click DONE without blurring -> persists!
     await page.getByTestId('settings-tab-network').click()
     const callsign = page.getByTestId('settings-callsign')
+    const wsUrlInput = page.getByTestId('settings-ws-url')
     await callsign.fill('Viper99')
+    await wsUrlInput.fill('wss://relay.example.com/ws')
     await doneBtn.click()
 
     await page.getByRole('button', { name: /SETTINGS/i }).click()
     await page.getByTestId('settings-tab-network').click()
     await expect(page.getByTestId('settings-callsign')).toHaveValue('Viper99')
+    await expect(page.getByTestId('settings-ws-url')).toHaveValue('wss://relay.example.com/ws')
     await ctxLand.close()
 
     // 2. Mobile portrait 390x844: all 4 tabs stay on a single row with zero horizontal overflow
@@ -203,6 +206,11 @@ test.describe('Mobile UX & Touch Controls', () => {
     expect(b3).not.toBeNull()
     expect(Math.abs(b0!.y - b3!.y)).toBeLessThanOrEqual(2)
     expect(b3!.x + b3!.width).toBeLessThanOrEqual(390)
+    await pPort.getByTestId('settings-tab-network').click()
+    const portNetOverflow = await pPort
+      .locator('.nw-settings-body')
+      .evaluate((el) => el.scrollWidth > el.clientWidth + 1)
+    expect(portNetOverflow).toBe(false)
     await ctxPort.close()
   })
 

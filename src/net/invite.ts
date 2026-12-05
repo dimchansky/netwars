@@ -1,10 +1,12 @@
 /**
  * Invite link URL fragment codec (#c=<base64url JSON>), matching @dimchansky/meshpost playground.
- * Encodes `{ r, p?, m?, tu?, tk? }` in a single `#c=...` parameter and keeps backwards
+ * Encodes `{ r, p?, m?, ws?, tu?, tk? }` in a single `#c=...` parameter and keeps backwards
  * compatibility with legacy `#room=...&p=...&m=tab` fragments.
  */
 
 export const ROOM_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
+export const HOSTED_ORIGIN = 'https://dimchansky.github.io'
+export const HOSTED_WS_RELAYS = ['wss://meshpost-ws-relay.dimchansky.workers.dev/ws'] as const
 
 export type SignalingMode = 'mqtt' | 'tab'
 export type RoomStepRateHz = 18
@@ -13,6 +15,7 @@ export interface InviteParams {
   room: string
   password?: string
   mode: SignalingMode
+  wsUrl?: string
   turnUrl?: string
   turnKey?: string
 }
@@ -26,6 +29,35 @@ export function canEncryptOverMqtt(): boolean {
 
 export function isValidRoomName(name: string): boolean {
   return ROOM_NAME_PATTERN.test(name)
+}
+
+/**
+ * Validate and normalize an optional WebSocket signaling relay URL.
+ * - Allows `wss://` (or `ws://` strictly on loopback `localhost` / `127.0.0.1` / `[::1]`).
+ * - Rejects embedded credentials, `#` fragments (forbidden by WHATWG WebSocket spec), and `>256` chars.
+ * - Strips any stale `?room=` query param while preserving `?token=...` access tokens.
+ */
+export function validateWsRelayUrl(raw: string | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed.length > 256 || trimmed.includes('#')) return null
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+  if (parsed.username || parsed.password || parsed.hash) return null
+  const isLocalWs =
+    parsed.protocol === 'ws:' &&
+    (parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '[::1]')
+  if (parsed.protocol !== 'wss:' && !isLocalWs) return null
+  parsed.searchParams.delete('room')
+  const normalized = parsed.toString()
+  if (normalized.length > 256) return null
+  return normalized
 }
 
 export function generateRoomName(): string {
@@ -69,6 +101,12 @@ export function encodeInviteHash(invite: InviteParams): string {
   const payload: Record<string, string> = { r: invite.room }
   if (invite.password) payload.p = invite.password
   if (invite.mode === 'tab') payload.m = 'tab'
+  if (invite.wsUrl && invite.mode !== 'tab') {
+    const validWs = validateWsRelayUrl(invite.wsUrl)
+    if (validWs && !(HOSTED_WS_RELAYS as readonly string[]).includes(validWs)) {
+      payload.ws = validWs
+    }
+  }
   if (invite.turnUrl && invite.mode !== 'tab') {
     payload.tu = invite.turnUrl
     if (invite.turnKey) payload.tk = invite.turnKey
@@ -105,6 +143,19 @@ export function parseInviteHash(hash: string): { invite: InviteParams | null; er
       if (parsed.m !== undefined && parsed.m !== 'tab' && parsed.m !== 'mqtt') {
         return { invite: null, error: 'Invalid signaling mode in invite link.' }
       }
+      let wsUrl: string | undefined
+      if (parsed.ws !== undefined) {
+        if (typeof parsed.ws !== 'string') {
+          return { invite: null, error: 'Invalid Signaling WS URL in invite link.' }
+        }
+        if (parsed.ws.trim().length > 0) {
+          const validWs = validateWsRelayUrl(parsed.ws)
+          if (!validWs) {
+            return { invite: null, error: 'Invalid Signaling WS URL in invite link.' }
+          }
+          wsUrl = validWs
+        }
+      }
       if (parsed.tu !== undefined && (typeof parsed.tu !== 'string' || parsed.tu.length > 256)) {
         return { invite: null, error: 'Invalid TURN URL in invite link.' }
       }
@@ -120,6 +171,7 @@ export function parseInviteHash(hash: string): { invite: InviteParams | null; er
           room: parsed.r,
           password: typeof parsed.p === 'string' && parsed.p.length > 0 ? parsed.p : undefined,
           mode,
+          ...(wsUrl && mode !== 'tab' ? { wsUrl } : {}),
           ...(turnUrl ? { turnUrl } : {}),
           ...(turnKey ? { turnKey } : {})
         },
