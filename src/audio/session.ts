@@ -1,9 +1,9 @@
 /**
  * Safe feature-detected wrapper for iOS Safari 16.4+/17+ `navigator.audioSession`.
  *
- * - Setting `'playback'` lets Web Audio API sound even when the iPhone Silent/Ring switch is on.
- * - Switching to `'play-and-record'` during active WebRTC mic capture prevents conflicts with
- *   getUserMedia, and restoring the prior type on mic end/error avoids earpiece telephony routing.
+ * Used by `RetroAudioBackend.unlock()` to set `'playback'` (without overwriting an active
+ * `'play-and-record'` WebRTC voice session managed by `@dimchansky/meshpost`'s `createVoice`)
+ * so PC-speaker game audio sounds even when the iPhone Silent/Ring switch is enabled.
  */
 
 export type IosAudioSessionType =

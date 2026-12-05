@@ -11,18 +11,22 @@
  */
 
 import {
-  combineSignaling,
   createChannel,
+  createVoice,
+  fetchTurnCredentials,
   joinRoom,
   mqttSignaling,
   tabSignaling,
+  withLocalTabs,
   type Channel,
+  type MicStatus,
   type PeerRoute,
   type Room,
   type RoomError,
   type RoomErrorCode,
-  type Signaling,
-  type SignalingState
+  type SignalingState,
+  type Voice,
+  type VoiceSnapshot
 } from '@dimchansky/meshpost'
 import { SINGLE_PLAYER_HZ } from '../core/constants'
 import {
@@ -65,8 +69,6 @@ import {
   type WireActiveShot
 } from './protocol'
 import { SlotRegistry, type SlotHolder } from './slots'
-import { fetchTurnConfig } from './turn'
-import { VoiceController, type VoiceSnapshot } from './voice'
 
 export interface PeerInfo {
   peerId: string
@@ -112,48 +114,12 @@ const LIVENESS_TIMEOUT_MS = 4000
 const BUFFER_HIGH_BYTES = 8192
 const BUFFER_LOW_BYTES = 2048
 
-/** Wrap a Signaling adapter to observe its status transitions after forwarding to Meshpost. */
-export function observeSignaling(
-  inner: Signaling,
-  onStatus: (state: SignalingState) => void
-): Signaling {
-  return (discovery) =>
-    inner({
-      ...discovery,
-      status(state, reason) {
-        discovery.status(state, reason)
-        onStatus(state)
-      }
-    })
+function clampVoiceVolume(v: number | undefined): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return 1
+  return Math.max(0, Math.min(1, v))
 }
 
-export interface RoomSignalingDeps {
-  tab?: () => Signaling
-  mqtt?: () => Signaling
-}
-
-/**
- * Build the signaling adapter for a NetWars room:
- * - `'tab'` (internal URL-only override for offline E2E/CI): `tabSignaling()` alone.
- * - `'mqtt'` (default unified mode): `combineSignaling(tabSignaling(), observedMqtt)` when
- *   `BroadcastChannel` is available, else `observedMqtt` alone.
- */
-export function createRoomSignaling(
-  mode: SignalingMode,
-  onMqttStatus: (state: SignalingState) => void,
-  hasBroadcastChannel = typeof BroadcastChannel === 'function',
-  deps?: RoomSignalingDeps
-): Signaling {
-  const tabFactory = deps?.tab ?? tabSignaling
-  if (mode === 'tab') {
-    return tabFactory()
-  }
-  const mqttFactory = deps?.mqtt ?? mqttSignaling
-  const observedMqtt = observeSignaling(mqttFactory(), onMqttStatus)
-  return hasBroadcastChannel ? combineSignaling(tabFactory(), observedMqtt) : observedMqtt
-}
-
-/** Map a Meshpost 0.2.0 RoomError to an actionable user-facing notice string. */
+/** Map a Meshpost 0.3.0 RoomError to an actionable user-facing notice string. */
 export function formatRoomError(err: RoomError): string {
   switch (err.code) {
     case 'decrypt-failed':
@@ -181,7 +147,9 @@ export class NetWarsRoom {
   private readonly busyUnreliable = new Set<string>()
   private readonly interp = new PeerInterpolationManager(1000 / SINGLE_PLAYER_HZ)
   private sessionAbort: AbortController | null = null
-  private readonly voice: VoiceController
+  private voice: Voice | null = null
+  private voiceVolume: number
+  private voiceDeafened: boolean
 
   private selfName: string
   private selfRole: PeerRole = 'lobby'
@@ -196,7 +164,6 @@ export class NetWarsRoom {
   private encrypted = false
   private notice: string | null = null
   private noticeCode: RoomErrorCode | null = null
-  private mqttSignalingState: SignalingState = 'connecting'
 
   private eventSeq = 0
   private pingSeq = 0
@@ -221,42 +188,37 @@ export class NetWarsRoom {
   ) {
     this.invite = { ...invite }
     this.selfName = playerName.trim().slice(0, 16) || 'Pilot'
-    this.voice = new VoiceController({
-      volume: voiceOpts?.volume,
-      deafened: voiceOpts?.deafened,
-      attachStream: (stream) => {
-        if (!this.room || this.left) throw new Error('Room not connected')
-        this.room.addStream(stream)
-      },
-      detachStream: (stream) => {
-        if (!this.room || this.left) return
-        this.room.removeStream(stream)
-      },
-      onChange: () => {
-        if (!this.left) this.onVoiceUpdate?.()
-      }
-    })
+    this.voiceVolume = clampVoiceVolume(voiceOpts?.volume)
+    this.voiceDeafened = Boolean(voiceOpts?.deafened)
   }
 
-  toggleMic(): Promise<void> {
-    return this.voice.toggleMic()
+  toggleMic(): Promise<MicStatus> {
+    return this.voice ? this.voice.toggleMic() : Promise.resolve('off')
   }
 
-  needsVoiceUnlock(): boolean {
-    return this.voice.needsPlaybackUnlock()
-  }
-
-  unlockVoicePlayback(): Promise<void> {
-    return this.voice.unlockPlayback()
+  unlockVoicePlayback(): void {
+    this.voice?.unlockAudio()
   }
 
   setVoiceConfig(volume: number, deafened: boolean): void {
-    this.voice.setVolume(volume)
-    this.voice.setDeafened(deafened)
+    this.voiceVolume = clampVoiceVolume(volume)
+    this.voiceDeafened = Boolean(deafened)
+    this.voice?.setVolume(this.voiceVolume)
+    this.voice?.setDeafened(this.voiceDeafened)
   }
 
   getVoiceSnapshot(): VoiceSnapshot {
-    return this.voice.getSnapshot()
+    if (this.voice) return this.voice.getSnapshot()
+    return {
+      micStatus: 'off',
+      micError: null,
+      autoplayBlocked: false,
+      deafened: this.voiceDeafened,
+      volume: this.voiceVolume,
+      selfSpeaking: false,
+      remotePeers: [],
+      speakingPeers: []
+    }
   }
 
   get selfPeerId(): string {
@@ -285,31 +247,24 @@ export class NetWarsRoom {
 
     const sessionAbort = new AbortController()
     this.sessionAbort = sessionAbort
-    this.mqttSignalingState = 'connecting'
 
     let turnConfig: RTCIceServer[] | undefined
     if (turnBrokerUrl && turnBrokerUrl.trim().length > 0 && this.invite.mode === 'mqtt') {
       this.turnStatus = 'loading'
       this.turnMessage = 'Fetching TURN credentials...'
       this.onUpdate?.()
-      const controller = new AbortController()
-      const onSessionAbort = (): void => controller.abort()
-      if (sessionAbort.signal.aborted) {
-        controller.abort()
-      } else {
-        sessionAbort.signal.addEventListener('abort', onSessionAbort, { once: true })
-      }
-      const timeout = window.setTimeout(() => controller.abort(), 5000)
       try {
-        turnConfig = await fetchTurnConfig(turnBrokerUrl, turnAccessKey, controller.signal)
+        turnConfig = await fetchTurnCredentials(turnBrokerUrl, {
+          accessKey: turnAccessKey,
+          signal: sessionAbort.signal,
+          timeoutMs: 5000
+        })
         this.turnStatus = 'active'
         this.turnMessage = `TURN ready (${turnConfig.length} server${turnConfig.length === 1 ? '' : 's'})`
       } catch (err) {
+        if (this.left || sessionAbort.signal.aborted) return
         this.turnStatus = 'fallback'
         this.turnMessage = `STUN only (${err instanceof Error ? err.message : 'TURN unavailable'})`
-      } finally {
-        window.clearTimeout(timeout)
-        sessionAbort.signal.removeEventListener('abort', onSessionAbort)
       }
       if (this.left || sessionAbort.signal.aborted) return
     } else {
@@ -325,22 +280,10 @@ export class NetWarsRoom {
           : undefined
     this.encrypted = Boolean(usePassword)
 
-    const onMqttStatus = (state: SignalingState): void => {
-      if (this.left || sessionAbort.signal.aborted) return
-      this.mqttSignalingState = state
-      if (state === 'online' && this.noticeCode === 'signaling-error') {
-        this.notice = null
-        this.noticeCode = null
-      }
-      if (this.room) {
-        this.onUpdate?.()
-      }
-    }
-
     const room = joinRoom(this.invite.room, {
       appId: 'netwars-206',
       password: usePassword,
-      signaling: createRoomSignaling(this.invite.mode, onMqttStatus),
+      signaling: this.invite.mode === 'tab' ? tabSignaling() : withLocalTabs(mqttSignaling()),
       maxPeers: 32,
       ...(turnConfig ? { turnConfig } : {})
     })
@@ -349,10 +292,14 @@ export class NetWarsRoom {
     this.slots = new SlotRegistry(room.id)
     this.stateCh = createChannel(room, 'nw-state', { delivery: 'unreliable' })
     this.ctrlCh = createChannel(room, 'nw-ctrl', { delivery: 'reliable' })
+    this.voice = createVoice(room, {
+      volume: this.voiceVolume,
+      deafened: this.voiceDeafened
+    })
 
     const listen = { signal: sessionAbort.signal }
     room.onSignalingChange((state) => {
-      if (this.invite.mode === 'tab' && state === 'online' && this.noticeCode === 'signaling-error') {
+      if (state === 'online' && this.noticeCode === 'signaling-error') {
         this.notice = null
         this.noticeCode = null
       }
@@ -366,8 +313,9 @@ export class NetWarsRoom {
       }
     }, listen)
     room.onError((err) => this.handleRoomError(err), listen)
-    room.onPeerStream((peerId, stream) => this.voice.addRemoteStream(peerId, stream), listen)
-    room.onPeerStreamEnd((peerId, stream) => this.voice.removeRemoteStream(peerId, stream), listen)
+    this.voice.onChange(() => {
+      if (!this.left) this.onVoiceUpdate?.()
+    }, listen)
     this.stateCh.onPacket((from, bytes) => this.handleUnreliable(from, bytes), listen)
     this.ctrlCh.onPacket((from, bytes) => this.handleReliable(from, bytes), listen)
 
@@ -564,10 +512,7 @@ export class NetWarsRoom {
       roomName: this.invite.room,
       selfPeerId: this.selfPeerId,
       signalingMode: this.invite.mode,
-      signalingState:
-        this.invite.mode === 'tab'
-          ? (this.room?.signalingState ?? 'connecting')
-          : this.mqttSignalingState,
+      signalingState: this.room?.signalingState ?? 'connecting',
       encrypted: this.encrypted,
       turnStatus: this.turnStatus,
       turnMessage: this.turnMessage,
@@ -580,7 +525,7 @@ export class NetWarsRoom {
       slotScores,
       peers: Array.from(this.peers.values()),
       notice: this.notice,
-      voice: this.voice.getSnapshot()
+      voice: this.getVoiceSnapshot()
     }
   }
 
@@ -598,9 +543,9 @@ export class NetWarsRoom {
       window.clearTimeout(this.discoveryTimer)
       this.discoveryTimer = null
     }
-    this.voice.dispose()
     this.sessionAbort?.abort()
     this.sessionAbort = null
+    this.voice = null
     this.room?.leave()
     this.room = null
     this.stateCh = null
@@ -611,7 +556,6 @@ export class NetWarsRoom {
     this.selfScore = 0
     this.notice = null
     this.noticeCode = null
-    this.mqttSignalingState = 'connecting'
     this.activeWorld = null
   }
 
@@ -717,7 +661,6 @@ export class NetWarsRoom {
     this.peers.delete(peerId)
     this.busyUnreliable.delete(peerId)
     this.slots?.releasePeer(peerId)
-    this.voice.removePeer(peerId)
     this.interp.removePeer(peerId)
 
     if (this.activeWorld) {

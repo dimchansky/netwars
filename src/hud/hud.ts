@@ -21,8 +21,8 @@ import {
   type MultiplayerWorldState
 } from '../core/multiplayer'
 import { computeRadarBlip } from '../core/radar'
+import type { VoiceSnapshot } from '@dimchansky/meshpost'
 import type { SinglePlayerWorldState } from '../core/types'
-import type { VoiceSnapshot } from '../net/voice'
 import type { GraphicsMode } from '../render/meshes'
 
 export interface HudRenderOptions {
@@ -816,7 +816,7 @@ export class CockpitHud {
     }
 
     // Compact live player scoreboard
-    const speakingSet = opts.voice ? new Set(opts.voice.speakingPeerIds) : null
+    const speakingSet = opts.voice ? new Set(opts.voice.speakingPeers) : null
     ctx.font = `600 ${Math.max(11, Math.round(10.5 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
     for (let slot = 0; slot < 4; slot++) {
       if (!state.spectator && slot === state.mySlot) {

@@ -1,12 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  createVoice,
+  fetchTurnCredentials,
+  joinRoom,
+  tabSignaling,
+  withLocalTabs,
+  type Discovery,
+  type Signaling,
+  type SignalingState
+} from '@dimchansky/meshpost'
+import {
   buildInviteUrl,
   isValidRoomName,
   parseInviteHash
 } from '../../src/net/invite'
-import type { Discovery, Signaling, SignalingState } from '@dimchansky/meshpost'
-import { fetchTurnConfig } from '../../src/net/turn'
-import { createRoomSignaling, formatRoomError, observeSignaling } from '../../src/net/room'
+import { formatRoomError } from '../../src/net/room'
 
 describe('net/invite URL fragment codec', () => {
   it('validates room names against meshpost pattern', () => {
@@ -66,26 +74,28 @@ describe('net/invite URL fragment codec', () => {
   })
 })
 
-describe('net/turn credential broker client', () => {
+describe('@dimchansky/meshpost 0.3.0 integration (fetchTurnCredentials, withLocalTabs, createVoice)', () => {
   afterEach(() => {
     vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
-  it('POSTs with optional Bearer token and returns iceServers', async () => {
-    const mockFetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        iceServers: [
-          { urls: ['turn:turn.example.com:3478'], username: 'u', credential: 'p' }
-        ]
-      })
-    })
+  it('fetchTurnCredentials POSTs with Bearer token and sanitizes iceServers', async () => {
+    const mockFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          iceServers: [{ urls: ['turn:turn.example.com:3478'], username: 'u', credential: 'p' }]
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    )
     vi.stubGlobal('fetch', mockFetch)
 
-    const servers = await fetchTurnConfig('https://turn.example.workers.dev', 'my-key')
+    const servers = await fetchTurnCredentials('https://turn.example.workers.dev', {
+      accessKey: 'my-key',
+      timeoutMs: 5000
+    })
     expect(servers).toHaveLength(1)
-    expect(servers[0]!.urls).toBe('turn:turn.example.com:3478')
-
     expect(mockFetch).toHaveBeenCalledTimes(1)
     const [url, init] = mockFetch.mock.calls[0]!
     expect(url).toBe('https://turn.example.workers.dev/')
@@ -93,25 +103,94 @@ describe('net/turn credential broker client', () => {
     expect(init.headers.Authorization).toBe('Bearer my-key')
   })
 
-  it('throws on non-OK HTTP status or missing iceServers array', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({ ok: false, status: 401, statusText: 'Unauthorized' })
-    )
-    await expect(fetchTurnConfig('https://turn.example.workers.dev')).rejects.toThrow(/401/)
+  it('fetchTurnCredentials rejects on HTTP 401 or missing iceServers', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('nope', { status: 401 })))
+    await expect(fetchTurnCredentials('https://turn.example.workers.dev')).rejects.toThrow(/401/)
 
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({ ok: true, json: async () => ({ bad: true }) })
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ bad: true }), { status: 200 }))
     )
-    await expect(fetchTurnConfig('https://turn.example.workers.dev')).rejects.toThrow(
+    await expect(fetchTurnCredentials('https://turn.example.workers.dev')).rejects.toThrow(
       /no valid ICE servers/i
     )
+  })
+
+  it('withLocalTabs exposes primary signaling status without latching online from BroadcastChannel', async () => {
+    let primaryDiscovery: Discovery | null = null
+    let primaryClosed = false
+    const primary: Signaling = (discovery) => {
+      primaryDiscovery = discovery
+      return {
+        trickle: true,
+        send: () => true,
+        close: () => {
+          primaryClosed = true
+        }
+      }
+    }
+
+    const states: SignalingState[] = []
+    const combined = withLocalTabs(primary)
+    const session = combined({
+      appId: 'netwars-206',
+      room: 'unit-test-room',
+      self: '00000000-0000-4000-8000-000000000001',
+      status: (s) => states.push(s),
+      roster: () => {},
+      receive: () => {}
+    })
+
+    // Let BroadcastChannel microtask settle: status must NOT turn 'online' until primary does
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(states).toEqual([])
+
+    primaryDiscovery!.status('offline', 'mqtt down')
+    expect(states).toEqual(['offline'])
+    primaryDiscovery!.status('online')
+    expect(states).toEqual(['offline', 'online'])
+
+    session.close()
+    expect(primaryClosed).toBe(true)
+  })
+
+  it('createVoice binds cleanly to Room, updates volume/deafen, and auto-closes on room.leave()', () => {
+    vi.stubGlobal(
+      'RTCPeerConnection',
+      class {
+        close(): void {}
+      }
+    )
+    const room = joinRoom('voice-unit-room', {
+      appId: 'netwars-206',
+      signaling: tabSignaling()
+    })
+    const voice = createVoice(room, { volume: 0.75, deafened: false })
+
+    expect(voice.micStatus).toBe('off')
+    expect(voice.volume).toBe(0.75)
+    expect(voice.deafened).toBe(false)
+
+    let changes = 0
+    voice.onChange(() => {
+      changes += 1
+    })
+    voice.setVolume(0.5)
+    voice.setDeafened(true)
+    expect(voice.getSnapshot().volume).toBe(0.5)
+    expect(voice.getSnapshot().deafened).toBe(true)
+    expect(changes).toBe(2)
+
+    room.leave()
+    // After room.leave(), voice is auto-closed so further mutations are no-ops
+    voice.setVolume(0.2)
+    expect(voice.volume).toBe(0.5)
   })
 })
 
 describe('net/room formatRoomError', () => {
-  it('formats all 5 Meshpost 0.2.0 RoomErrorCode variants into actionable notices', () => {
+  it('formats all 5 Meshpost 0.3.0 RoomErrorCode variants into actionable notices', () => {
     expect(
       formatRoomError({ code: 'decrypt-failed', message: 'bad tag', peerId: 'peer-1' })
     ).toMatch(/password/i)
@@ -127,126 +206,5 @@ describe('net/room formatRoomError', () => {
       'Media error: track ended'
     )
     expect(formatRoomError({ code: 'media-error', message: '' })).toMatch(/media/i)
-  })
-})
-
-describe('net/room observeSignaling & createRoomSignaling (offline)', () => {
-  function makeStubAdapter(): {
-    adapter: Signaling
-    emitStatus: (state: SignalingState, reason?: string) => void
-    closed: () => boolean
-  } {
-    let discoveryRef: Discovery | null = null
-    let isClosed = false
-    const adapter: Signaling = (discovery) => {
-      discoveryRef = discovery
-      return {
-        trickle: true,
-        send: () => true,
-        close: () => {
-          isClosed = true
-        }
-      }
-    }
-    return {
-      adapter,
-      emitStatus: (state, reason) => discoveryRef?.status(state, reason),
-      closed: () => isClosed
-    }
-  }
-
-  function makeDummyDiscovery(onStatus: (s: SignalingState) => void): Discovery {
-    return {
-      appId: 'netwars-206',
-      room: 'test-room',
-      self: 'peer-self',
-      status: (s) => onStatus(s),
-      roster: () => {},
-      receive: () => {}
-    }
-  }
-
-  it('observeSignaling forwards discovery.status before onStatus and preserves trickle', () => {
-    const order: string[] = []
-    const inner = makeStubAdapter()
-    const wrapped = observeSignaling(inner.adapter, (s) => order.push(`observer:${s}`))
-    const session = wrapped(makeDummyDiscovery((s) => order.push(`discovery:${s}`)))
-
-    expect(session.trickle).toBe(true)
-    inner.emitStatus('online')
-    expect(order).toEqual(['discovery:online', 'observer:online'])
-    session.close()
-    expect(inner.closed()).toBe(true)
-  })
-
-  it('combines tab + mqtt while keeping onMqttStatus independent of tab going online', () => {
-    const tab = makeStubAdapter()
-    const mqtt = makeStubAdapter()
-    const mqttStates: SignalingState[] = []
-    const aggStates: SignalingState[] = []
-
-    const signaling = createRoomSignaling('mqtt', (s) => mqttStates.push(s), true, {
-      tab: () => tab.adapter,
-      mqtt: () => mqtt.adapter
-    })
-    const session = signaling(makeDummyDiscovery((s) => aggStates.push(s)))
-    expect(session.trickle).toBe(true)
-
-    // BroadcastChannel tab adapter comes online immediately, while MQTT is offline
-    tab.emitStatus('online')
-    mqtt.emitStatus('offline', 'brokers unreachable')
-    expect(aggStates).toEqual(['online'])
-    expect(mqttStates).toEqual(['offline'])
-
-    // MQTT recovers -> onMqttStatus observes 'online' even though aggState never left 'online'
-    mqtt.emitStatus('online')
-    expect(mqttStates).toEqual(['offline', 'online'])
-
-    session.close()
-    expect(tab.closed()).toBe(true)
-    expect(mqtt.closed()).toBe(true)
-  })
-
-  it('falls back to mqtt alone when BroadcastChannel is unavailable', () => {
-    let tabCreated = false
-    const mqtt = makeStubAdapter()
-    const mqttStates: SignalingState[] = []
-
-    const signaling = createRoomSignaling('mqtt', (s) => mqttStates.push(s), false, {
-      tab: () => {
-        tabCreated = true
-        return makeStubAdapter().adapter
-      },
-      mqtt: () => mqtt.adapter
-    })
-    const session = signaling(makeDummyDiscovery(() => {}))
-    expect(tabCreated).toBe(false)
-    expect(session.trickle).toBe(true)
-
-    mqtt.emitStatus('online')
-    expect(mqttStates).toEqual(['online'])
-    session.close()
-    expect(mqtt.closed()).toBe(true)
-  })
-
-  it('uses tab adapter alone for internal mode === "tab" without touching mqtt', () => {
-    let mqttCreated = false
-    const tab = makeStubAdapter()
-    const mqttStates: SignalingState[] = []
-
-    const signaling = createRoomSignaling('tab', (s) => mqttStates.push(s), true, {
-      tab: () => tab.adapter,
-      mqtt: () => {
-        mqttCreated = true
-        return makeStubAdapter().adapter
-      }
-    })
-    const session = signaling(makeDummyDiscovery(() => {}))
-    expect(mqttCreated).toBe(false)
-    expect(session.trickle).toBe(true)
-    tab.emitStatus('online')
-    expect(mqttStates).toEqual([])
-    session.close()
-    expect(tab.closed()).toBe(true)
   })
 })

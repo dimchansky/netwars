@@ -18,11 +18,11 @@ Play single-player or cross-platform P2P dogfights (desktop + mobile in the same
   - Exact Q14 orientation math, 48-bit velocity integration, 4 alien classes (Pirates, Fighters, Guardians, Commanders / Mutants), 6 pods, homing missiles, power-up satellites, and Borland C++ 2.0 LCG RNG — verified against **1,005/1,005** golden oracle test cases.
   - Authentic **18.2065 Hz** simulation step with smooth **60–240 FPS** render interpolation across all ships, shots, and satellites.
   - Original 6-effect PC-speaker sound sequencer synthesized via Web Audio.
-- **Serverless P2P Multiplayer (`@dimchansky/meshpost` 0.2.0):**
+- **Serverless P2P Multiplayer (`@dimchansky/meshpost` 0.3.0):**
   - Up to **4 active players** + **28 spectators/lobby visitors** (`maxPeers: 32`) per room with Trickle ICE enabled by default and actionable room error notices (`decrypt-failed`, `room-full`, `ice-failed`, `signaling-error`).
-  - Authentic 3D Multiplayer Lobby (4 live spinning ships + Spectate) and Name/Score entry screen, Lamport-clock ship slot arbitration, compact binary WebRTC data channels (`nw-state` unreliable + `nw-ctrl` reliable), shooter-decides combat with reliable `HIT`/`SAT` deduplication, Cloak power-ups, and live scoreboard.
-  - Explicit **Room Password** (`Show`/`Hide`), persisted last room & password in `localStorage`, **NEW RANDOM ROOM** generator, compact single-parameter `#c=...` encrypted invite links (with optional TURN broker config and legacy `#room=...` fallback), and unified automatic signaling (`combineSignaling(tabSignaling(), mqttSignaling())`) so same-browser tabs connect instantly while remote players join via MQTT in the same room.
-  - **Built-in P2P Voice Chat:** Always-listen incoming voice (with automatic autoplay recovery on the first click/keypress after page reload, plus `Voice Volume` and `Incoming Voice (Deafen)` controls in Settings), instant soft-mute microphone toggle (`C` by default, remappable in **Settings → Controls**, or `Mic` button in Lobby/Mobile HUD), and live speaking indicators on the cockpit HUD and peer list.
+  - Authentic 3D Multiplayer Lobby (4 live spinning ships + Spectate) and Name/Score entry screen, Lamport-clock ship slot arbitration, compact binary WebRTC data channels (`nw-state` unreliable + `nw-ctrl` reliable), shooter-decides combat with reliable `HIT`/`SAT` deduplication, adaptive snapshot interpolation buffer, Cloak power-ups, and live scoreboard with per-peer RTT.
+  - Explicit **Room Password** (`Show`/`Hide`), persisted last room & password in `localStorage`, **NEW RANDOM ROOM** generator, compact single-parameter `#c=...` encrypted invite links (with optional TURN broker config via `fetchTurnCredentials` and legacy `#room=...` fallback), and unified automatic signaling (`withLocalTabs(mqttSignaling())`) so same-browser tabs connect instantly while remote players join via MQTT in the same room.
+  - **Built-in P2P Voice Chat (`createVoice`):** Always-listen incoming voice (with automatic autoplay & iOS Safari audio unlock, plus `Voice Volume` and `Incoming Voice (Deafen)` controls in Settings), instant soft-mute microphone toggle (`C` by default, remappable in **Settings → Controls**, or `Mic` button in Lobby/Mobile HUD), and live speaking indicators on the cockpit HUD and peer list.
 - **Desktop & Mobile Cross-Play:**
   - Widescreen and classic 4:3 framing modes, customizable keyboard bindings with automatic conflict deduplication, dynamic `F1` Help screen reflecting current bindings/mouse mode, and Pointer Lock **Normal** (desktop default, with automatic keyboard fallback when unlocked) / **Reversed** mouse steering.
   - Mobile multi-touch virtual stick & action buttons (left/right handedness, sensitivity, deadzone), singularity-free gyroscope steering (with iOS Safari permission flow and calibration), dynamic HUD insets for notched phones, Screen Wake Lock, and optional Fullscreen.
@@ -81,7 +81,7 @@ npm run preview      # Preview production dist/ locally
 - `src/render/` & `src/hud/` — Three.js flat-shaded/wireframe 3D renderer with pooled geometry/particles, 60–240 FPS interpolation, and 2D cockpit HUD.
 - `src/audio/` — Web Audio PC-speaker synthesizer running on an independent 18.2065 Hz sequencer.
 - `src/input/` — Keyboard, Pointer Lock mouse, multi-touch virtual stick/buttons, and singularity-free gyroscope steering.
-- `src/net/` — `@dimchansky/meshpost` room adapter, binary protocol codecs, Lamport slot registry, `#c=...` invite codec, and TURN broker client.
+- `src/net/` — `@dimchansky/meshpost` room & voice integration, adaptive snapshot interpolation buffer, binary protocol codecs, Lamport slot registry, and `#c=...` invite codec.
 
 ---
 

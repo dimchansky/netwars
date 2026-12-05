@@ -511,7 +511,7 @@ const ui = new GameUi(
     },
     onMpUnlockVoice() {
       audio.unlock()
-      void mpRoom?.unlockVoicePlayback()
+      mpRoom?.unlockVoicePlayback()
     },
     onRequestGyroPermission() {
       void gyro.requestPermission()
@@ -743,9 +743,6 @@ document.addEventListener('visibilitychange', () => {
     if (settings.soundEnabled && !audio.isRunning()) {
       audio.unlock()
     }
-    if (mpRoom?.needsVoiceUnlock()) {
-      void mpRoom.unlockVoicePlayback()
-    }
     if (mpRoom && hiddenSinceMs !== null) {
       const elapsed = Date.now() - hiddenSinceMs
       hiddenSinceMs = null
@@ -775,13 +772,10 @@ window.visualViewport?.addEventListener('resize', () => {
   renderer.resize()
 })
 
-// Unlock audio & blocked voice playback on user gestures (capture phase bypasses TouchControls stopPropagation)
+// Unlock Web Audio PC-speaker synthesizer on user gestures (capture phase bypasses TouchControls stopPropagation)
 const unlockAudioOnGesture = (): void => {
   if (settings.soundEnabled && !audio.isRunning()) {
     audio.unlock()
-  }
-  if (mpRoom?.needsVoiceUnlock()) {
-    void mpRoom.unlockVoicePlayback()
   }
 }
 const gestureUnlockOpts: AddEventListenerOptions = { capture: true, passive: true }

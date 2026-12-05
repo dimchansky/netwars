@@ -34,8 +34,8 @@ import {
   generateRoomName,
   generateRoomPassword
 } from '../net/invite'
+import type { MicStatus } from '@dimchansky/meshpost'
 import type { RoomUiSnapshot } from '../net/room'
-import type { MicStatus } from '../net/voice'
 import type { MenuModelSlot } from '../render/renderer'
 
 /** Format KeyboardEvent.code strings into concise retro key labels (side-aware for Shift/Ctrl). */
@@ -343,7 +343,7 @@ export class GameUi {
       valEl.textContent = String(snap.slotScores[i] ?? 0)
     }
     if (this.mpNameNoticeEl) {
-      const msg = snap.notice || snap.voice.micError || ''
+      const msg = snap.notice || snap.voice.micError?.message || ''
       this.mpNameNoticeEl.textContent = msg
       this.mpNameNoticeEl.style.display = msg ? 'block' : 'none'
     }
@@ -365,7 +365,7 @@ export class GameUi {
     if (this.mpVoiceUnlockBtnEl) {
       this.mpVoiceUnlockBtnEl.style.display = v.autoplayBlocked ? 'inline-block' : 'none'
     }
-    const noticeMsg = snap.notice || v.micError || ''
+    const noticeMsg = snap.notice || v.micError?.message || ''
     if (this.mpNoticeEl) {
       this.mpNoticeEl.textContent = noticeMsg
       this.mpNoticeEl.style.display = noticeMsg ? 'block' : 'none'
@@ -375,8 +375,8 @@ export class GameUi {
       this.mpNameNoticeEl.style.display = noticeMsg ? 'block' : 'none'
     }
     if (this.mpPeerVoiceEls.size > 0) {
-      const speakingSet = new Set(v.speakingPeerIds)
-      const remoteSet = new Set(v.remotePeerIds)
+      const speakingSet = new Set(v.speakingPeers)
+      const remoteSet = new Set(v.remotePeers)
       for (const [peerId, badge] of this.mpPeerVoiceEls.entries()) {
         if (speakingSet.has(peerId)) {
           badge.textContent = ' ● SPEAKING'
@@ -1155,7 +1155,7 @@ export class GameUi {
     }
     statusWrap.appendChild(badges)
     if (mp.error) statusWrap.appendChild(el('div', 'nw-notice', mp.error))
-    const noticeMsg = snap.notice || snap.voice.micError || ''
+    const noticeMsg = snap.notice || snap.voice.micError?.message || ''
     const noticeEl = el('div', 'nw-notice', noticeMsg)
     noticeEl.style.display = noticeMsg ? 'block' : 'none'
     this.mpNoticeEl = noticeEl
@@ -1277,8 +1277,8 @@ export class GameUi {
           el('div', 'nw-hint', 'No other pilots in this room yet. Share the invite link!')
         )
       } else {
-        const speakingSet = new Set(snap.voice.speakingPeerIds)
-        const remoteSet = new Set(snap.voice.remotePeerIds)
+        const speakingSet = new Set(snap.voice.speakingPeers)
+        const remoteSet = new Set(snap.voice.remotePeers)
         const table = el('table', 'nw-stats nw-mp-peers-table')
         const thead = document.createElement('thead')
         thead.innerHTML = '<tr><th>Pilot</th><th>Role</th><th>Route / RTT</th></tr>'
@@ -1419,7 +1419,7 @@ export class GameUi {
     }
     form.appendChild(scoreTable)
 
-    const noticeMsg = snap.notice || snap.voice.micError || ''
+    const noticeMsg = snap.notice || snap.voice.micError?.message || ''
     const noticeEl = el('div', 'nw-notice', noticeMsg)
     noticeEl.dataset.testid = 'mp-name-notice'
     noticeEl.style.display = noticeMsg ? 'block' : 'none'
@@ -1465,7 +1465,7 @@ export class GameUi {
       )
     )
 
-    const noticeMsg = snap ? snap.notice || snap.voice.micError || '' : ''
+    const noticeMsg = snap ? snap.notice || snap.voice.micError?.message || '' : ''
     const noticeEl = el('div', 'nw-notice', noticeMsg)
     noticeEl.style.display = noticeMsg ? 'block' : 'none'
     this.mpNoticeEl = noticeEl
