@@ -102,4 +102,69 @@ test.describe('P2P Multiplayer via BroadcastChannel (tabSignaling)', () => {
 
     await context.close()
   })
+
+  test('F5 reload evicts ghost session immediately, reclaims ship slot, verifies P-256 Pilot ID badge, and rotates Pilot ID cleanly', async ({
+    browser
+  }) => {
+    const context = await browser.newContext()
+    const roomUrl = '/#room=e2e-reclaim-03&m=tab'
+
+    const pageA = await context.newPage()
+    const pageB = await context.newPage()
+
+    await pageA.goto(roomUrl)
+    await pageB.goto(roomUrl)
+
+    await expect(pageA.getByText(/Connected Peers \(1 \/ 31\)/)).toBeVisible({ timeout: 10_000 })
+    await expect(pageB.getByText(/Connected Peers \(1 \/ 31\)/)).toBeVisible({ timeout: 10_000 })
+
+    // Verify Settings -> Network Pilot ID generation & New ID rotation preserves pending callsign input
+    await pageA.getByRole('button', { name: 'Settings' }).click()
+    await pageA.getByTestId('settings-tab-network').click()
+    const pilotIdBadge = pageA.getByTestId('settings-pilot-id')
+    await expect(pilotIdBadge).toContainText('✓ ', { timeout: 5_000 })
+    const initialShortId = await pilotIdBadge.textContent()
+    await pageA.getByTestId('settings-callsign').fill('Alpha')
+    await pageA.getByTestId('settings-regenerate-id').click()
+    await expect(pilotIdBadge).not.toHaveText(initialShortId!, { timeout: 5_000 })
+    await expect(pageA.getByTestId('settings-callsign')).toHaveValue('Alpha')
+    await pageA.getByTestId('settings-done-btn').click()
+
+    // Page A claims Slot 1 ('Alpha') and Page B claims Slot 2 ('Bravo'), both entering flight
+    await expect(pageA.getByTestId('mp-claim-0')).toBeEnabled({ timeout: 5_000 })
+    await pageA.getByTestId('mp-claim-0').click()
+    await expect(pageA.getByTestId('mp-name-entry-input')).toHaveValue('Alpha')
+
+    await expect(pageB.getByTestId('mp-claim-1')).toBeEnabled({ timeout: 5_000 })
+    await pageB.getByTestId('mp-claim-1').click()
+    await pageB.getByTestId('mp-name-entry-input').fill('Bravo')
+
+    await pageA.getByTestId('mp-launch-btn').click()
+    await pageB.getByTestId('mp-launch-btn').click()
+    await expect(pageA.locator('.nw-overlay-root.active')).toHaveCount(0)
+    await expect(pageB.locator('.nw-overlay-root.active')).toHaveCount(0)
+
+    // Page A performs F5 reload mid-flight -> automatically reclaims Ship 1 onto Name Entry screen
+    await pageA.reload()
+    await expect(pageA.getByTestId('mp-name-entry-input')).toBeVisible({ timeout: 10_000 })
+    await expect(pageA.getByTestId('mp-name-notice')).toContainText('Ship 1 reclaimed')
+    await expect(pageA.getByTestId('mp-score-row-1')).toContainText('Bravo', { timeout: 5_000 })
+
+    // Page A presses Enter to launch right back into flight alongside Page B
+    await pageA.keyboard.press('Enter')
+    await expect(pageA.locator('.nw-overlay-root.active')).toHaveCount(0)
+
+    // Immediately (< 2s, well inside 8,000 ms disconnectGrace) Page B returns to Lobby:
+    // ghost session of Page A must already be evicted -> Connected Peers (1 / 31), with verified ✓ badge!
+    await pageB.keyboard.press('Escape')
+    await pageB.getByRole('button', { name: 'RETURN TO LOBBY' }).click()
+    await expect(pageB.getByTestId('mp-peers-toggle')).toContainText(
+      'Connected Peers (1 / 31)',
+      { timeout: 5_000 }
+    )
+    await pageB.getByTestId('mp-peers-toggle').click()
+    await expect(pageB.locator('.nw-peer-verified')).toHaveCount(1)
+
+    await context.close()
+  })
 })

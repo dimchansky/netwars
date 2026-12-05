@@ -30,6 +30,10 @@ import {
   type BindableAction
 } from '../input/keyboard'
 import {
+  formatShortUserId,
+  getCachedPilotIdentity
+} from '../net/identity'
+import {
   canUseWebCrypto,
   generateRoomName,
   generateRoomPassword
@@ -116,6 +120,7 @@ export interface UiCallbacks {
   onMpReturnToLobby(): void
   onMpToggleMic(): void
   onMpUnlockVoice(): void
+  onRegeneratePilotIdentity(): Promise<void>
   // Mobile / Gyroscope callbacks
   onRequestGyroPermission(): void
   getGyroPermissionState(): GyroPermissionState
@@ -171,6 +176,7 @@ export class GameUi {
   private settingsTab: SettingsTab = 'general'
   private settingsScrollTop = 0
   private flushPendingInputs: (() => void) | null = null
+  private regeneratingPilotId = false
   private listeningKey: BindableAction | null = null
   private remapNotice: string | null = null
   private pointerLockBanner = false
@@ -332,8 +338,15 @@ export class GameUi {
    * Update the 4-slot live score/name rows on MP Name Entry in-place so incoming
    * peer updates never rebuild DOM or disturb the focused name `<input>`.
    */
-  updateMpNameEntryScores(snap: RoomUiSnapshot): void {
-    if (this.mpScoreNameEls.length !== 4 || this.mpScoreValEls.length !== 4) return
+  updateMpNameEntryScores(snap: RoomUiSnapshot): boolean {
+    if (
+      snap.selfRole !== 'player' ||
+      snap.selfSlot < 0 ||
+      this.mpScoreNameEls.length !== 4 ||
+      this.mpScoreValEls.length !== 4
+    ) {
+      return false
+    }
     for (let i = 0; i < 4; i++) {
       const holder = snap.slots[i]
       const nameEl = this.mpScoreNameEls[i]!
@@ -349,6 +362,7 @@ export class GameUi {
       this.mpNameNoticeEl.style.display = msg ? 'block' : 'none'
     }
     this.updateMpVoiceUi(snap)
+    return true
   }
 
   /**
@@ -1349,6 +1363,11 @@ export class GameUi {
           const tr = document.createElement('tr')
           const tdName = document.createElement('td')
           tdName.appendChild(document.createTextNode(p.name))
+          if (p.userId) {
+            const verifiedBadge = el('span', 'nw-peer-verified', ' ✓')
+            verifiedBadge.title = `Verified ECDSA P-256 ID: ${p.userId}`
+            tdName.appendChild(verifiedBadge)
+          }
           const voiceSpan = el(
             'span',
             'nw-peer-voice',
@@ -2183,6 +2202,54 @@ export class GameUi {
         )
       }
     } else if (this.settingsTab === 'network') {
+      const cryptoOk = canUseWebCrypto()
+      const cachedId = getCachedPilotIdentity()
+      const idRow = el('div', 'nw-field')
+      idRow.appendChild(el('span', '', 'Pilot ID'))
+      const idWrap = el('div', 'nw-pilot-id-row')
+      const idBadge = el(
+        'span',
+        'nw-pilot-id-badge',
+        !cryptoOk
+          ? 'Unavailable (HTTPS)'
+          : cachedId
+            ? `✓ ${formatShortUserId(cachedId.userId)}`
+            : 'Loading…'
+      )
+      idBadge.dataset.testid = 'settings-pilot-id'
+      if (cachedId) {
+        idBadge.title = cachedId.userId
+      }
+      const newIdBtn = el(
+        'button',
+        'nw-btn nw-btn-sm',
+        this.regeneratingPilotId ? '...' : 'New ID'
+      ) as HTMLButtonElement
+      newIdBtn.type = 'button'
+      newIdBtn.dataset.testid = 'settings-regenerate-id'
+      newIdBtn.disabled = !cryptoOk || this.regeneratingPilotId
+      newIdBtn.addEventListener('click', () => {
+        if (newIdBtn.disabled || this.regeneratingPilotId) return
+        this.flushPendingInputs?.()
+        this.regeneratingPilotId = true
+        newIdBtn.disabled = true
+        newIdBtn.textContent = '...'
+        void (async () => {
+          try {
+            await this.callbacks.onRegeneratePilotIdentity()
+          } finally {
+            this.regeneratingPilotId = false
+            if (this.modal === 'settings') {
+              this.render()
+            }
+          }
+        })()
+      })
+      idWrap.appendChild(idBadge)
+      idWrap.appendChild(newIdBtn)
+      idRow.appendChild(idWrap)
+      body.appendChild(idRow)
+
       const nameField = textField('Pilot Callsign', s.playerName, 'Pilot', (v) =>
         this.callbacks.onUpdateSettings({
           ...this.getSettings(),

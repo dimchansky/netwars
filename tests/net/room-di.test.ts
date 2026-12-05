@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { build } from 'vite'
+import { createIdentity } from '@dimchansky/meshpost/identity'
 import { createMultiplayerWorld } from '../../src/core/multiplayer'
 import { NetWarsRoom } from '../../src/net/room'
 import { createLoopbackNetwork } from '../helpers/rtc-loopback'
@@ -227,6 +228,116 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
     expect(roomTab.getUiSnapshot().encrypted).toBe(false)
     expect(roomTab.getUiSnapshot().privateTopic).toBe(false)
     roomTab.leave()
+  })
+
+  it('verifies ECDSA P-256 DTLS-bound pilot userId across peers and safely reclaims or yields on F5 reload', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const net = createLoopbackNetwork()
+    const [idA, idB] = await Promise.all([createIdentity(), createIdentity()])
+
+    // Case 1: Peer A reloads into a room where Slot 0 is still free -> reclaims with clock + 16 + 1
+    const invite = { room: 'di-reclaim-04', mode: 'mqtt' as const }
+    const reclaimedSlots: number[] = []
+    const roomAReloaded = new NetWarsRoom(invite, 'Maverick', undefined, {
+      RTCPeerConnection: net.RTCPeerConnection,
+      signaling: net.signaling,
+      identity: idA,
+      reloadState: {
+        room: invite.room,
+        role: 'player',
+        slot: 0,
+        clock: 5,
+        ts: Date.now()
+      }
+    })
+    roomAReloaded.onSlotReclaimed = (slot) => reclaimedSlots.push(slot)
+
+    await roomAReloaded.connect()
+    await flushAsync(6)
+    await vi.advanceTimersByTimeAsync(360)
+
+    const snapA1 = roomAReloaded.getUiSnapshot()
+    expect(snapA1.selfUserId).toBe(idA.userId)
+    expect(snapA1.selfRole).toBe('player')
+    expect(snapA1.selfSlot).toBe(0)
+    expect(reclaimedSlots).toEqual([0])
+    expect(snapA1.slots[0]?.userId).toBe(idA.userId)
+    // Observe clock(5 + 16 = 21) -> claimSeq = 22
+    expect(snapA1.slots[0]?.claimSeq).toBe(22)
+    expect(snapA1.notice).toMatch(/Ship 1 reclaimed/i)
+
+    // Case 2: Peer B (who claimed Slot 1 with verified identity idB) joins -> both verify DTLS P-256 userId
+    const roomB = new NetWarsRoom(invite, 'Iceman', undefined, {
+      RTCPeerConnection: net.RTCPeerConnection,
+      signaling: net.signaling,
+      identity: idB
+    })
+    await roomB.connect()
+    await waitUntil(
+      () =>
+        roomAReloaded.getUiSnapshot().peers.length === 1 &&
+        roomB.getUiSnapshot().peers.length === 1 &&
+        roomB.getUiSnapshot().slots[0]?.userId === idA.userId
+    )
+    expect(roomAReloaded.getUiSnapshot().peers[0]?.userId).toBe(idB.userId)
+    expect(roomB.getUiSnapshot().peers[0]?.userId).toBe(idA.userId)
+
+    // Case 3: Lamport safety — if Peer B already claimed Slot 0 at claimSeq = 6 while Peer A reloaded
+    // (even if Peer A reloads on an isolated partition and reconnects AFTER claiming at seq 22!),
+    // Peer B (claimSeq 6 < 22) deterministically wins and is NEVER evicted!
+    roomAReloaded.leave()
+    roomB.leave()
+    await flushAsync(8)
+
+    const netBFirst = createLoopbackNetwork()
+    const inviteRace = { room: 'di-reclaim-race', mode: 'mqtt' as const }
+    const peerBLive = new NetWarsRoom(inviteRace, 'LiveHolder', undefined, {
+      RTCPeerConnection: netBFirst.RTCPeerConnection,
+      signaling: netBFirst.signaling,
+      identity: idB
+    })
+    const evictedAtB: string[] = []
+    peerBLive.onSlotEvicted = (r) => evictedAtB.push(r)
+
+    await peerBLive.connect()
+    await flushAsync(4)
+    await vi.advanceTimersByTimeAsync(360)
+    // Simulate room clock having been at 5 when Peer A pressed F5, then Peer B claiming Slot 0 at seq 6
+    expect(peerBLive.claimSlot(0)).toBe(true)
+
+    const peerAReloading = new NetWarsRoom(inviteRace, 'Reloader', undefined, {
+      RTCPeerConnection: netBFirst.RTCPeerConnection,
+      signaling: netBFirst.signaling,
+      identity: idA,
+      reloadState: {
+        room: inviteRace.room,
+        role: 'player',
+        slot: 0,
+        clock: 5,
+        ts: Date.now()
+      }
+    })
+    const reclaimedRace: number[] = []
+    peerAReloading.onSlotReclaimed = (s) => reclaimedRace.push(s)
+
+    await peerAReloading.connect()
+    await waitUntil(
+      () =>
+        peerAReloading.getUiSnapshot().peers.length === 1 &&
+        peerAReloading.getUiSnapshot().slots[0]?.peerId === peerBLive.selfPeerId
+    )
+    await vi.advanceTimersByTimeAsync(360)
+
+    expect(evictedAtB).toHaveLength(0)
+    expect(reclaimedRace).toHaveLength(0)
+    expect(peerBLive.role).toBe('player')
+    expect(peerBLive.slot).toBe(0)
+    expect(peerAReloading.role).toBe('lobby')
+    expect(peerAReloading.getUiSnapshot().notice).toMatch(/claimed while reloading/i)
+
+    peerAReloading.leave()
+    peerBLive.leave()
+    await flushAsync(8)
   })
 
   it('excludes unused @dimchansky/meshpost subpaths (blob, manual) from the Rollup meshpost chunk', async () => {

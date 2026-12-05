@@ -665,6 +665,34 @@ body,
   margin-top: 8px;
 }
 
+.nw-pilot-id-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nw-pilot-id-row .nw-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.nw-pilot-id-badge {
+  font-family: var(--nw-font-mono);
+  font-size: 0.84rem;
+  color: var(--nw-hi);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.nw-peer-verified {
+  color: var(--nw-hi);
+  font-weight: 700;
+}
+
 .nw-keybind-item {
   display: flex;
   flex-direction: column;

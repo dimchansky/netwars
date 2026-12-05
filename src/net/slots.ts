@@ -10,6 +10,7 @@
 
 export interface SlotHolder {
   peerId: string
+  userId: string | null
   name: string
   claimSeq: number
 }
@@ -25,8 +26,10 @@ export class SlotRegistry {
   }
 
   observeClock(incomingSeq: number): void {
-    if (incomingSeq > this.lamportSeq) {
-      this.lamportSeq = incomingSeq
+    if (!Number.isFinite(incomingSeq)) return
+    const clamped = Math.min(0xffff_fffe, Math.max(0, Math.floor(incomingSeq)))
+    if (clamped > this.lamportSeq) {
+      this.lamportSeq = clamped
     }
   }
 
@@ -43,7 +46,7 @@ export class SlotRegistry {
   }
 
   /** Attempt to claim a free slot locally. Returns the assigned claimSeq or null if taken. */
-  claimLocal(slot: number, name: string): number | null {
+  claimLocal(slot: number, name: string, userId: string | null = null): number | null {
     if (slot < 0 || slot > 3) return null
     const existing = this.slots[slot]
     if (existing && existing.peerId !== this.selfPeerId) {
@@ -51,8 +54,8 @@ export class SlotRegistry {
     }
     // Release any previous slot held by self
     this.releasePeer(this.selfPeerId)
-    this.lamportSeq += 1
-    this.slots[slot] = { peerId: this.selfPeerId, name, claimSeq: this.lamportSeq }
+    this.lamportSeq = Math.min(0xffff_ffff, this.lamportSeq + 1)
+    this.slots[slot] = { peerId: this.selfPeerId, userId, name, claimSeq: this.lamportSeq }
     return this.lamportSeq
   }
 
@@ -64,7 +67,8 @@ export class SlotRegistry {
     peerId: string,
     slot: number,
     claimSeq: number,
-    name: string
+    name: string,
+    userId: string | null = null
   ): { selfEvicted: boolean; winnerPeerId: string } {
     this.observeClock(claimSeq)
     if (slot < 0 || slot > 3) {
@@ -80,7 +84,7 @@ export class SlotRegistry {
 
     const current = this.slots[slot]
     if (!current || current.peerId === peerId) {
-      this.slots[slot] = { peerId, name, claimSeq }
+      this.slots[slot] = { peerId, userId, name, claimSeq }
       return { selfEvicted: false, winnerPeerId: peerId }
     }
 
@@ -90,7 +94,7 @@ export class SlotRegistry {
 
     if (remoteWins) {
       const selfEvicted = current.peerId === this.selfPeerId
-      this.slots[slot] = { peerId, name, claimSeq }
+      this.slots[slot] = { peerId, userId, name, claimSeq }
       return { selfEvicted, winnerPeerId: peerId }
     }
 

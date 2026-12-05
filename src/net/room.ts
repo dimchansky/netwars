@@ -11,6 +11,7 @@
  */
 
 import { createChannel, type Channel } from '@dimchansky/meshpost/channel'
+import type { PeerIdentity } from '@dimchansky/meshpost/identity'
 import {
   joinRoom,
   type PeerRoute,
@@ -41,12 +42,14 @@ import {
   type OutgoingSatEvent
 } from '../core/multiplayer'
 import { PeerInterpolationManager, type SampledPeerState } from './jitter'
+import { getCachedPilotIdentity, loadOrCreatePilotIdentity } from './identity'
 import {
   canUseWebCrypto,
   type InviteParams,
   type RoomStepRateHz,
   type SignalingMode
 } from './invite'
+import { consumeReloadState, saveReloadState, type SavedReloadState } from './reclaim'
 import { resolveNetWarsSignaling } from './signaling'
 import {
   decodeReliable,
@@ -76,6 +79,7 @@ import { SlotRegistry, type SlotHolder } from './slots'
 
 export interface PeerInfo {
   peerId: string
+  userId: string | null
   name: string
   role: PeerRole
   slot: number
@@ -94,6 +98,7 @@ export interface PeerInfo {
 export interface RoomUiSnapshot {
   roomName: string
   selfPeerId: string
+  selfUserId: string | null
   signalingMode: SignalingMode
   signalingState: SignalingState
   encrypted: boolean
@@ -113,6 +118,7 @@ export interface RoomUiSnapshot {
 }
 
 const DISCOVERY_WINDOW_MS = 350
+const DISCOVERY_MAX_WAIT_MS = 2000
 const PING_INTERVAL_MS = 1000
 const STATS_POLL_MS = 1000
 const LIVENESS_TIMEOUT_MS = 4000
@@ -128,6 +134,8 @@ export interface RoomRuntimeDeps {
   RTCPeerConnection?: RTCPeerConnectionConstructor
   WebSocket?: WebSocketConstructor
   signaling?: Signaling
+  identity?: PeerIdentity | null
+  reloadState?: SavedReloadState | null
 }
 
 /** Map a Meshpost RoomError to an actionable user-facing notice string. */
@@ -159,6 +167,7 @@ export class NetWarsRoom {
   private ctrlCh: Channel | null = null
   private slots: SlotRegistry | null = null
   private readonly peers = new Map<string, PeerInfo>()
+  private readonly hydratedPeers = new Set<string>()
   private readonly busyUnreliable = new Set<string>()
   private readonly interp = new PeerInterpolationManager(1000 / SINGLE_PLAYER_HZ)
   private sessionAbort: AbortController | null = null
@@ -174,6 +183,8 @@ export class NetWarsRoom {
   private stepRateHz: RoomStepRateHz = 18
   private stepRateLocked = true
   private discoveryReady = false
+  private minDiscoveryElapsed = false
+  private pendingReload: SavedReloadState | null
   private turnStatus: RoomUiSnapshot['turnStatus'] = 'off'
   private turnMessage: string | null = null
   private encrypted = false
@@ -187,6 +198,7 @@ export class NetWarsRoom {
   private pingTimer: ReturnType<typeof setInterval> | null = null
   private statsTimer: ReturnType<typeof setInterval> | null = null
   private discoveryTimer: ReturnType<typeof setTimeout> | null = null
+  private discoveryMaxTimer: ReturnType<typeof setTimeout> | null = null
 
   private pendingHits: IncomingHitEvent[] = []
   private pendingSats: IncomingSatEvent[] = []
@@ -196,6 +208,7 @@ export class NetWarsRoom {
   onUpdate: (() => void) | null = null
   onVoiceUpdate: (() => void) | null = null
   onSlotEvicted: ((reason: string) => void) | null = null
+  onSlotReclaimed: ((slot: number) => void) | null = null
 
   constructor(
     invite: InviteParams,
@@ -207,10 +220,37 @@ export class NetWarsRoom {
     this.selfName = playerName.trim().slice(0, 16) || 'Pilot'
     this.voiceVolume = clampVoiceVolume(voiceOpts?.volume)
     this.voiceDeafened = Boolean(voiceOpts?.deafened)
+    this.pendingReload =
+      this.deps && 'reloadState' in this.deps
+        ? (this.deps.reloadState ?? null)
+        : consumeReloadState(this.invite.room)
   }
 
   toggleMic(): Promise<MicStatus> {
     return this.voice ? this.voice.toggleMic() : Promise.resolve('off')
+  }
+
+  stopMic(): void {
+    this.voice?.stopMic()
+  }
+
+  saveReloadStateOnPageHide(): void {
+    if (this.left) return
+    if (this.selfRole === 'player' && this.selfSlot >= 0 && this.selfSlot <= 3) {
+      saveReloadState({
+        room: this.invite.room,
+        role: 'player',
+        slot: this.selfSlot,
+        clock: this.slots?.clock ?? 0
+      })
+    } else if (this.selfRole === 'spectator') {
+      saveReloadState({
+        room: this.invite.room,
+        role: 'spectator',
+        slot: -1,
+        clock: this.slots?.clock ?? 0
+      })
+    }
   }
 
   unlockVoicePlayback(): void {
@@ -296,6 +336,12 @@ export class NetWarsRoom {
       this.turnMessage = null
     }
 
+    const identity =
+      this.deps && 'identity' in this.deps
+        ? (this.deps.identity ?? null)
+        : await loadOrCreatePilotIdentity()
+    if (this.left || sessionAbort.signal.aborted) return
+
     const isTabMode = this.invite.mode === 'tab'
     const usePassword = isTabMode
       ? rawPassword
@@ -322,12 +368,16 @@ export class NetWarsRoom {
       password: usePassword,
       signaling,
       maxPeers: 32,
+      ...(identity ? { identity } : {}),
       ...(turnConfig ? { turnConfig } : {}),
       ...(this.deps?.RTCPeerConnection ? { RTCPeerConnection: this.deps.RTCPeerConnection } : {})
     })
 
     this.room = room
     this.slots = new SlotRegistry(room.id)
+    if (this.pendingReload) {
+      this.slots.observeClock(Math.min(0xffff_fffe, this.pendingReload.clock + 16))
+    }
     this.stateCh = createChannel(room, 'nw-state', { delivery: 'unreliable' })
     this.ctrlCh = createChannel(room, 'nw-ctrl', { delivery: 'reliable' })
     this.voice = createVoice(room, {
@@ -341,6 +391,7 @@ export class NetWarsRoom {
         this.notice = null
         this.noticeCode = null
       }
+      this.tryResolveDiscoveryReady(false)
       this.onUpdate?.()
     }, listen)
     room.onPeerJoin((peerId) => this.handlePeerJoin(peerId), listen)
@@ -358,10 +409,16 @@ export class NetWarsRoom {
     this.ctrlCh.onPacket((from, bytes) => this.handleReliable(from, bytes), listen)
 
     this.discoveryReady = false
+    this.minDiscoveryElapsed = false
     this.discoveryTimer = setTimeout(() => {
-      this.discoveryReady = true
-      this.onUpdate?.()
+      this.discoveryTimer = null
+      this.minDiscoveryElapsed = true
+      this.tryResolveDiscoveryReady(false)
     }, DISCOVERY_WINDOW_MS)
+    this.discoveryMaxTimer = setTimeout(() => {
+      this.discoveryMaxTimer = null
+      this.tryResolveDiscoveryReady(true)
+    }, DISCOVERY_MAX_WAIT_MS)
 
     this.pingTimer = setInterval(() => this.sendPingsAndCheckLiveness(), PING_INTERVAL_MS)
     this.statsTimer = setInterval(() => void this.pollStats(), STATS_POLL_MS)
@@ -393,9 +450,66 @@ export class NetWarsRoom {
     this.noticeCode = null
   }
 
+  private clearDiscoveryTimers(): void {
+    if (this.discoveryTimer !== null) {
+      clearTimeout(this.discoveryTimer)
+      this.discoveryTimer = null
+    }
+    if (this.discoveryMaxTimer !== null) {
+      clearTimeout(this.discoveryMaxTimer)
+      this.discoveryMaxTimer = null
+    }
+  }
+
+  private tryResolveDiscoveryReady(force: boolean): void {
+    if (this.discoveryReady || this.left) return
+    if (!force) {
+      if (!this.minDiscoveryElapsed) return
+      for (const peerId of this.peers.keys()) {
+        if (!this.hydratedPeers.has(peerId)) return
+      }
+      if (this.pendingReload !== null) {
+        const sigState = this.room?.signalingState
+        const signalingSettled =
+          this.peers.size > 0 ||
+          this.invite.mode === 'tab' ||
+          this.deps?.signaling !== undefined ||
+          sigState === 'online' ||
+          sigState === 'offline'
+        if (!signalingSettled) return
+      }
+    }
+
+    this.clearDiscoveryTimers()
+    this.discoveryReady = true
+
+    const reload = this.pendingReload
+    this.pendingReload = null
+    if (reload?.role === 'player') {
+      if (this.slots?.getSlot(reload.slot) === null && this.claimSlot(reload.slot)) {
+        if (!this.isPersistentNotice()) {
+          this.noticeCode = null
+          this.notice = `Ship ${reload.slot + 1} reclaimed — press ENTER to launch.`
+        }
+        this.onSlotReclaimed?.(reload.slot)
+      } else if (!this.isPersistentNotice()) {
+        this.noticeCode = null
+        this.notice = `Ship ${reload.slot + 1} was claimed while reloading — select an available ship.`
+      }
+    } else if (reload?.role === 'spectator') {
+      this.startSpectating()
+      if (!this.isPersistentNotice()) {
+        this.noticeCode = null
+        this.notice = 'Spectator mode restored — press ENTER to enter arena.'
+      }
+    }
+
+    this.onUpdate?.()
+  }
+
   claimSlot(slot: number): boolean {
     if (!this.slots || !this.discoveryReady) return false
-    const seq = this.slots.claimLocal(slot, this.selfName)
+    const seq = this.slots.claimLocal(slot, this.selfName, this.room?.userId ?? null)
     if (seq === null) return false
     this.selfRole = 'player'
     this.selfSlot = slot
@@ -561,6 +675,7 @@ export class NetWarsRoom {
     return {
       roomName: this.invite.room,
       selfPeerId: this.selfPeerId,
+      selfUserId: this.room?.userId ?? getCachedPilotIdentity()?.userId ?? null,
       signalingMode: this.invite.mode,
       signalingState: this.room?.signalingState ?? 'connecting',
       encrypted: this.encrypted,
@@ -590,10 +705,8 @@ export class NetWarsRoom {
       clearInterval(this.statsTimer)
       this.statsTimer = null
     }
-    if (this.discoveryTimer !== null) {
-      clearTimeout(this.discoveryTimer)
-      this.discoveryTimer = null
-    }
+    this.clearDiscoveryTimers()
+    this.pendingReload = null
     this.sessionAbort?.abort()
     this.sessionAbort = null
     this.voice = null
@@ -602,6 +715,7 @@ export class NetWarsRoom {
     this.stateCh = null
     this.ctrlCh = null
     this.peers.clear()
+    this.hydratedPeers.clear()
     this.busyUnreliable.clear()
     this.interp.clear()
     this.selfScore = 0
@@ -689,6 +803,7 @@ export class NetWarsRoom {
     const now = performance.now()
     this.peers.set(peerId, {
       peerId,
+      userId: this.room?.peerUserId(peerId) ?? null,
       name: peerId.slice(0, 6),
       role: 'lobby',
       slot: -1,
@@ -710,6 +825,7 @@ export class NetWarsRoom {
   private handlePeerLeave(peerId: string): void {
     const peer = this.peers.get(peerId)
     this.peers.delete(peerId)
+    this.hydratedPeers.delete(peerId)
     this.busyUnreliable.delete(peerId)
     this.slots?.releasePeer(peerId)
     this.interp.removePeer(peerId)
@@ -725,6 +841,7 @@ export class NetWarsRoom {
     if (this.peers.size === 0 && this.selfRole === 'lobby') {
       this.stepRateLocked = false
     }
+    this.tryResolveDiscoveryReady(false)
     this.onUpdate?.()
   }
 
@@ -738,12 +855,14 @@ export class NetWarsRoom {
 
     switch (msg.type) {
       case MSG_HELLO: {
+        this.hydratedPeers.add(from)
         peer.name = msg.name || peer.name
         peer.away = msg.away
 
         if (msg.protoVersion !== PROTO_VERSION) {
           peer.compatible = false
           peer.incompatibleReason = `Protocol v${msg.protoVersion} mismatch`
+          this.tryResolveDiscoveryReady(false)
           this.onUpdate?.()
           return
         }
@@ -751,6 +870,7 @@ export class NetWarsRoom {
         if (msg.stepRateHz !== this.stepRateHz) {
           peer.compatible = false
           peer.incompatibleReason = `Step rate ${msg.stepRateHz}Hz ≠ ${this.stepRateHz}Hz`
+          this.tryResolveDiscoveryReady(false)
           this.onUpdate?.()
           return
         }
@@ -760,7 +880,13 @@ export class NetWarsRoom {
 
         // Never grant player role/slot unless Lamport slot arbitration agrees
         if (msg.role === 'player' && msg.slot >= 0 && msg.slot <= 3 && this.slots) {
-          const res = this.slots.applyRemoteClaim(from, msg.slot, msg.claimSeq, peer.name)
+          const res = this.slots.applyRemoteClaim(
+            from,
+            msg.slot,
+            msg.claimSeq,
+            peer.name,
+            peer.userId
+          )
           if (res.winnerPeerId === from) {
             if (peer.slot !== msg.slot) {
               peer.lastScore = 0
@@ -789,6 +915,7 @@ export class NetWarsRoom {
           this.slots?.observeClock(msg.claimSeq)
           this.slots?.releasePeer(from)
         }
+        this.tryResolveDiscoveryReady(false)
         this.onUpdate?.()
         break
       }
@@ -796,7 +923,13 @@ export class NetWarsRoom {
       case MSG_SLOT_CLAIM: {
         if (!peer.compatible || !this.slots) return
         peer.name = msg.name || peer.name
-        const res = this.slots.applyRemoteClaim(from, msg.slot, msg.claimSeq, peer.name)
+        const res = this.slots.applyRemoteClaim(
+          from,
+          msg.slot,
+          msg.claimSeq,
+          peer.name,
+          peer.userId
+        )
         if (res.winnerPeerId === from) {
           peer.role = 'player'
           peer.slot = msg.slot

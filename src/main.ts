@@ -20,6 +20,10 @@ import { KeyboardInput } from './input/keyboard'
 import { MouseInput } from './input/mouse'
 import { TouchControls } from './input/touch'
 import {
+  loadOrCreatePilotIdentity,
+  regeneratePilotIdentity
+} from './net/identity'
+import {
   buildInviteUrl,
   canUseWebCrypto,
   generateRoomName,
@@ -29,6 +33,7 @@ import {
   validateWsRelayUrl,
   type InviteParams
 } from './net/invite'
+import { clearReloadState } from './net/reclaim'
 import { NetWarsRoom } from './net/room'
 import { GameRenderer } from './render/renderer'
 import { GameUi, type MultiplayerUiState } from './ui/screens'
@@ -235,14 +240,16 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     mpUi.snapshot = snap
     mpUi.inviteUrl = buildInviteUrl(window.location.href, room.invite)
     touch.setVoiceState(snap.voice.micStatus)
-    if ((mpUi.view === 'lobby' || mpUi.view === 'name_entry') && !ui.hasOpenModal) {
+    if (mpUi.view === 'name_entry' && !ui.hasOpenModal) {
+      if (!ui.updateMpNameEntryScores(snap)) {
+        ui.render()
+      }
+    } else if (mpUi.view === 'lobby' && !ui.hasOpenModal) {
       const active = document.activeElement
       const editingInput =
         active instanceof HTMLInputElement && active.closest('.nw-overlay-root') !== null
       if (!editingInput) {
         ui.render()
-      } else if (mpUi.view === 'name_entry') {
-        ui.updateMpNameEntryScores(snap)
       }
     } else if (mpUi.view === 'flight_menu' && !ui.hasOpenModal) {
       ui.updateMpVoiceUi(snap)
@@ -264,6 +271,14 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     loop.setMultiplayerSession(null)
     mpSession = null
     mpUi.view = 'lobby'
+    mpUi.snapshot = room.getUiSnapshot()
+    syncCaptureState()
+    ui.render()
+  }
+
+  room.onSlotReclaimed = () => {
+    if (mpRoom !== room || !mpUi) return
+    mpUi.view = 'name_entry'
     mpUi.snapshot = room.getUiSnapshot()
     syncCaptureState()
     ui.render()
@@ -341,6 +356,7 @@ function enterMultiplayerFlight(): void {
 }
 
 function returnToMultiplayerLobby(): void {
+  clearReloadState()
   loop.setMultiplayerSession(null)
   mpSession = null
   if (mpRoom) {
@@ -355,6 +371,7 @@ function returnToMultiplayerLobby(): void {
 }
 
 function leaveMultiplayerRoom(): void {
+  clearReloadState()
   loop.setMultiplayerSession(null)
   mpSession = null
   mpRoom?.leave()
@@ -369,6 +386,7 @@ function leaveMultiplayerRoom(): void {
 }
 
 function reconnectToLobby(reason: string): void {
+  clearReloadState()
   if (!mpRoom) return
   const invite = { ...mpRoom.invite }
   void joinMultiplayerRoom(invite, reason)
@@ -496,6 +514,7 @@ const ui = new GameUi(
       }
     },
     onMpReleaseToLobby() {
+      clearReloadState()
       if (!mpRoom || !mpUi) return
       mpRoom.releaseToLobby()
       mpUi.view = 'lobby'
@@ -531,6 +550,9 @@ const ui = new GameUi(
     onMpUnlockVoice() {
       audio.unlock()
       mpRoom?.unlockVoicePlayback()
+    },
+    async onRegeneratePilotIdentity() {
+      await regeneratePilotIdentity()
     },
     onRequestGyroPermission() {
       void gyro.requestPermission()
@@ -626,6 +648,7 @@ keyboard.onEscapeKey = () => {
   }
   if (mpUi) {
     if (mpUi.view === 'name_entry') {
+      clearReloadState()
       if (mpRoom) {
         mpRoom.releaseToLobby()
         mpUi.view = 'lobby'
@@ -775,13 +798,20 @@ document.addEventListener('visibilitychange', () => {
 })
 
 window.addEventListener('pageshow', (e) => {
-  if (e.persisted && mpRoom) {
-    reconnectToLobby('Page restored from browser cache. Reconnected cleanly — please re-claim a ship.')
+  if (e.persisted) {
+    clearReloadState()
+    if (mpRoom) {
+      reconnectToLobby('Page restored from browser cache. Reconnected cleanly — please re-claim a ship.')
+    }
   }
 })
 
-window.addEventListener('pagehide', () => {
-  mpRoom?.leave()
+window.addEventListener('pagehide', (e) => {
+  if (e.persisted) {
+    mpRoom?.stopMic()
+  } else {
+    mpRoom?.saveReloadStateOnPageHide()
+  }
 })
 
 window.addEventListener('resize', () => {
@@ -806,15 +836,21 @@ window.addEventListener('keydown', unlockAudioOnGesture, gestureUnlockOpts)
 keyboard.attach()
 mouse.attach(renderer.canvas)
 applySettings(settings)
+void loadOrCreatePilotIdentity().then(() => {
+  if (ui.hasOpenModal) ui.render()
+})
 
 // Auto-join room if opened via an invite link (#room=...)
 const parsedInvite = parseInviteHash(window.location.hash)
 if (parsedInvite.invite) {
   void joinMultiplayerRoom(parsedInvite.invite)
-} else if (parsedInvite.error) {
-  openMultiplayerSetup(undefined, parsedInvite.error)
 } else {
-  ui.render()
+  clearReloadState()
+  if (parsedInvite.error) {
+    openMultiplayerSetup(undefined, parsedInvite.error)
+  } else {
+    ui.render()
+  }
 }
 
 loop.start()
