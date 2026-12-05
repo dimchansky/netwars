@@ -443,7 +443,11 @@ const ui = new GameUi(
       ui.render()
     },
     onUpdateSettings(next) {
+      const wasSoundEnabled = settings.soundEnabled
       applySettings(next)
+      if (!wasSoundEnabled && next.soundEnabled && !audio.isRunning()) {
+        audio.unlock()
+      }
     },
     onMpJoinRoom(roomName: string, password: string) {
       audio.unlock()
@@ -733,13 +737,21 @@ document.addEventListener('visibilitychange', () => {
       syncCaptureState()
       ui.render()
     }
-  } else if (mpRoom && hiddenSinceMs !== null) {
-    const elapsed = Date.now() - hiddenSinceMs
-    hiddenSinceMs = null
-    if (elapsed > 5000) {
-      reconnectToLobby('Returned after >5s away. Reconnected cleanly — please re-claim a ship.')
-    } else {
-      mpRoom.setAway(false)
+  } else {
+    if (settings.soundEnabled && !audio.isRunning()) {
+      audio.unlock()
+    }
+    if (mpRoom?.needsVoiceUnlock()) {
+      void mpRoom.unlockVoicePlayback()
+    }
+    if (mpRoom && hiddenSinceMs !== null) {
+      const elapsed = Date.now() - hiddenSinceMs
+      hiddenSinceMs = null
+      if (elapsed > 5000) {
+        reconnectToLobby('Returned after >5s away. Reconnected cleanly — please re-claim a ship.')
+      } else {
+        mpRoom.setAway(false)
+      }
     }
   }
 })
@@ -761,20 +773,20 @@ window.visualViewport?.addEventListener('resize', () => {
   renderer.resize()
 })
 
-// Unlock audio on first user gesture anywhere, and retry blocked voice playback / AudioContext
-const unlockOnce = (): void => {
-  audio.unlock()
-}
-window.addEventListener('pointerdown', unlockOnce, { once: true })
-window.addEventListener('keydown', unlockOnce, { once: true })
-
-const unlockVoiceOnGesture = (): void => {
+// Unlock audio & blocked voice playback on user gestures (capture phase bypasses TouchControls stopPropagation)
+const unlockAudioOnGesture = (): void => {
+  if (settings.soundEnabled && !audio.isRunning()) {
+    audio.unlock()
+  }
   if (mpRoom?.needsVoiceUnlock()) {
     void mpRoom.unlockVoicePlayback()
   }
 }
-window.addEventListener('pointerdown', unlockVoiceOnGesture)
-window.addEventListener('keydown', unlockVoiceOnGesture)
+const gestureUnlockOpts: AddEventListenerOptions = { capture: true, passive: true }
+window.addEventListener('pointerdown', unlockAudioOnGesture, gestureUnlockOpts)
+window.addEventListener('touchend', unlockAudioOnGesture, gestureUnlockOpts)
+window.addEventListener('click', unlockAudioOnGesture, gestureUnlockOpts)
+window.addEventListener('keydown', unlockAudioOnGesture, gestureUnlockOpts)
 
 keyboard.attach()
 mouse.attach(renderer.canvas)

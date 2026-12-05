@@ -9,6 +9,7 @@
 import { PIT_CLOCK_HZ, SOUND_TICK_HZ } from '../assets/sounds'
 import type { AudioBackend } from './backend'
 import { SoundSequencer } from './sequencer'
+import { getIosAudioSessionType, setIosAudioSessionType } from './session'
 
 const TICK_SEC = 1 / SOUND_TICK_HZ // ~0.0549254 s
 const LOOKAHEAD_SEC = 0.08
@@ -28,8 +29,15 @@ export class RetroAudioBackend implements AudioBackend {
   private timerId: number | null = null
   private isAudible = false
 
+  isRunning(): boolean {
+    return this.ctx !== null && this.ctx.state === 'running'
+  }
+
   unlock(): void {
-    if (typeof window === 'undefined') return
+    if (typeof window === 'undefined' || !this.enabled) return
+    if (getIosAudioSessionType() !== 'play-and-record') {
+      setIosAudioSessionType('playback')
+    }
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ??
@@ -53,8 +61,18 @@ export class RetroAudioBackend implements AudioBackend {
       this.nextTickTime = ctx.currentTime
       this.startScheduler()
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {})
+    const ctx = this.ctx
+    const state = ctx.state as AudioContextState | 'interrupted'
+    if (state !== 'running' && state !== 'closed') {
+      void ctx
+        .resume()
+        .then(() => {
+          if (this.ctx === ctx && ctx.state === 'running') {
+            this.nextTickTime = ctx.currentTime
+            this.scheduleAhead()
+          }
+        })
+        .catch(() => {})
     }
   }
 

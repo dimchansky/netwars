@@ -4,8 +4,10 @@
  */
 
 export interface AudioBackend {
-  /** Unlock / resume Web Audio context on the first user gesture. */
+  /** Unlock / resume Web Audio context on a user gesture. */
   unlock(): void
+  /** True when the underlying Web Audio context is created and running. */
+  isRunning(): boolean
   /** Trigger sound effect 0..5. Uses pre-step shields so fatal hits still sound. */
   playEffect(effectId: number, shields: number): void
   /** Enable or disable audio cleanly (never leaves a stuck tone). */

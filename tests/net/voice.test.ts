@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   VoiceController,
   type VoiceAudioContextLike,
@@ -85,15 +85,16 @@ function makeFakeAudio(playBehavior: () => Promise<void> = () => Promise.resolve
 }
 
 function makeFakeAudioCtx(
-  initialState: AudioContextState = 'running',
+  initialState: AudioContextState | 'interrupted' = 'running',
   initiallyAllowResume = true
 ): {
   ctx: VoiceAudioContextLike
   closed: () => boolean
   resumeCalls: () => number
   setAllowResume: (allow: boolean) => void
+  setState: (s: AudioContextState | 'interrupted') => void
 } {
-  let state: AudioContextState = initialState
+  let state: AudioContextState | 'interrupted' = initialState
   let isClosed = false
   let resumes = 0
   let allowResume = initiallyAllowResume
@@ -132,11 +133,17 @@ function makeFakeAudioCtx(
     resumeCalls: () => resumes,
     setAllowResume: (allow) => {
       allowResume = allow
+    },
+    setState: (s) => {
+      state = s
     }
   }
 }
 
 describe('net/voice VoiceController (offline)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
   it('acquires mic on first toggleMic() with AEC/NS/AGC and uses instant soft mute on subsequent toggles', async () => {
     const { stream, tracks } = makeFakeStream('local-1')
     const getUserMedia = vi.fn().mockResolvedValue(stream)
@@ -297,5 +304,54 @@ describe('net/voice VoiceController (offline)', () => {
 
     vc.dispose()
     expect(audios[0]!.removed()).toBe(true)
+  })
+
+  it('recovers iOS interrupted AudioContext and restores audioSession on error, track.ended, and dispose', async () => {
+    const audioSession = { type: 'playback' as string }
+    vi.stubGlobal('navigator', { audioSession })
+
+    // 1. Permission denial restores 'playback' instead of leaking 'play-and-record'
+    const vcErr = new VoiceController({
+      attachStream: () => {},
+      detachStream: () => {},
+      onChange: () => {},
+      deps: {
+        getUserMedia: async () => {
+          expect(audioSession.type).toBe('play-and-record')
+          throw Object.assign(new Error('Denied'), { name: 'NotAllowedError' })
+        }
+      }
+    })
+    await vcErr.toggleMic()
+    expect(vcErr.getSnapshot().micStatus).toBe('error')
+    expect(audioSession.type).toBe('playback')
+    vcErr.dispose()
+
+    // 2. iOS 'interrupted' AudioContext detected by needsPlaybackUnlock() and resumed by unlockPlayback()
+    const { stream, tracks } = makeFakeStream('local-ios')
+    const fakeCtx = makeFakeAudioCtx('running', true)
+    const vc = new VoiceController({
+      attachStream: () => {},
+      detachStream: () => {},
+      onChange: () => {},
+      deps: {
+        getUserMedia: async () => stream,
+        createAudioContext: () => fakeCtx.ctx,
+        setIntervalFn: () => 1,
+        clearIntervalFn: () => {}
+      }
+    })
+    await vc.toggleMic()
+    expect(audioSession.type).toBe('play-and-record')
+
+    fakeCtx.setState('interrupted')
+    expect(vc.needsPlaybackUnlock()).toBe(true)
+    await vc.unlockPlayback()
+    expect(vc.needsPlaybackUnlock()).toBe(false)
+
+    // 3. Unexpected track end restores 'playback'
+    tracks[0]!.fireEnded()
+    expect(audioSession.type).toBe('playback')
+    vc.dispose()
   })
 })

@@ -9,6 +9,12 @@
  *   audioCtx.destination, avoiding double playback).
  */
 
+import {
+  getIosAudioSessionType,
+  setIosAudioSessionType,
+  type IosAudioSessionType
+} from '../audio/session'
+
 export type MicStatus = 'off' | 'requesting' | 'live' | 'muted' | 'error'
 
 export interface VoiceSnapshot {
@@ -45,11 +51,15 @@ export interface VoiceSourceLike {
 }
 
 export interface VoiceAudioContextLike {
-  state: AudioContextState
+  state: AudioContextState | 'interrupted'
   resume(): Promise<void>
   close(): Promise<void>
   createMediaStreamSource(stream: MediaStream): VoiceSourceLike
   createAnalyser(): VoiceAnalyserLike
+}
+
+function isAudioCtxResumable(ctx: VoiceAudioContextLike | null): boolean {
+  return ctx !== null && ctx.state !== 'running' && ctx.state !== 'closed'
 }
 
 export interface VoiceControllerDeps {
@@ -129,6 +139,8 @@ export class VoiceController {
   private volume: number
   private deafened: boolean
   private disposed = false
+  private audioSessionSwitched = false
+  private prevAudioSessionType: IosAudioSessionType | null = null
 
   private audioCtx: VoiceAudioContextLike | null = null
   private meterTimer: number | null = null
@@ -160,7 +172,7 @@ export class VoiceController {
 
   needsPlaybackUnlock(): boolean {
     if (this.disposed) return false
-    return this.blockedAudios.size > 0 || this.audioCtx?.state === 'suspended'
+    return this.blockedAudios.size > 0 || isAudioCtxResumable(this.audioCtx)
   }
 
   setVolume(volume: number): void {
@@ -225,6 +237,12 @@ export class VoiceController {
     this.micError = null
     this.onChange()
 
+    const prevSession = getIosAudioSessionType()
+    if (prevSession !== 'play-and-record' && setIosAudioSessionType('play-and-record')) {
+      this.audioSessionSwitched = true
+      this.prevAudioSessionType = prevSession
+    }
+
     let stream: MediaStream
     try {
       stream = await getUserMedia({
@@ -235,6 +253,7 @@ export class VoiceController {
         }
       })
     } catch (err) {
+      this.restoreAudioSession()
       if (this.disposed) return
       this.micStatus = 'error'
       this.micError = formatMicError(err)
@@ -243,6 +262,7 @@ export class VoiceController {
     }
 
     if (this.disposed) {
+      this.restoreAudioSession()
       for (const track of stream.getTracks()) track.stop()
       return
     }
@@ -250,6 +270,7 @@ export class VoiceController {
     try {
       this.attachStream(stream)
     } catch {
+      this.restoreAudioSession()
       for (const track of stream.getTracks()) track.stop()
       this.micStatus = 'error'
       this.micError = 'Room is no longer active.'
@@ -341,9 +362,9 @@ export class VoiceController {
 
   async unlockPlayback(): Promise<void> {
     if (this.disposed) return
-    if (this.audioCtx && this.audioCtx.state === 'suspended') {
+    if (isAudioCtxResumable(this.audioCtx)) {
       try {
-        await this.audioCtx.resume()
+        await this.audioCtx!.resume()
       } catch {
         // Ignore resume failure; next gesture will retry
       }
@@ -403,6 +424,7 @@ export class VoiceController {
     }
     this.micStatus = 'off'
     this.micError = null
+    this.restoreAudioSession()
 
     for (const byPeer of this.remotePeers.values()) {
       for (const entry of byPeer.values()) {
@@ -434,7 +456,16 @@ export class VoiceController {
     for (const track of stream.getTracks()) track.stop()
 
     this.stopMeterIfEmpty()
+    this.restoreAudioSession()
     this.onChange()
+  }
+
+  private restoreAudioSession(): void {
+    if (!this.audioSessionSwitched) return
+    this.audioSessionSwitched = false
+    const target = this.prevAudioSessionType ?? 'playback'
+    this.prevAudioSessionType = null
+    setIosAudioSessionType(target)
   }
 
   private createAudioElement(): VoiceAudioElementLike {
@@ -476,7 +507,7 @@ export class VoiceController {
         }
         this.audioCtx = ctx
       }
-      if (ctx.state === 'suspended') {
+      if (isAudioCtxResumable(ctx)) {
         void ctx.resume().catch(() => {})
       }
       const source = ctx.createMediaStreamSource(stream)
