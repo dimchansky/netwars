@@ -24,6 +24,8 @@ export interface LoopbackNetwork {
   readonly RTCPeerConnection: RTCPeerConnectionConstructor
   setMetrics(patch: LoopbackNetworkOptions): void
   getActivePeerConnectionCount(): number
+  getOfferCount(): number
+  getReplaceTrackCount(): number
 }
 
 type ListenerEntry = {
@@ -240,7 +242,9 @@ class LoopbackPeerConnectionImpl {
 
   constructor(
     private readonly registry: Map<string, LoopbackPeerConnectionImpl>,
-    private readonly getMetrics: () => Required<LoopbackNetworkOptions>
+    private readonly getMetrics: () => Required<LoopbackNetworkOptions>,
+    private readonly onOfferCreated: () => void,
+    private readonly onTrackReplaced: () => void
   ) {
     this.registry.set(this.pcId, this)
   }
@@ -267,6 +271,7 @@ class LoopbackPeerConnectionImpl {
       replaceTrack: async (nextTrack: MediaStreamTrack | null): Promise<void> => {
         if (this.closed) throw new Error('RTCPeerConnection is closed')
         entry.track = nextTrack
+        this.onTrackReplaced()
       }
     } as unknown as RTCRtpSender
     this.attachedTracks.push(entry)
@@ -304,6 +309,7 @@ class LoopbackPeerConnectionImpl {
 
   async createOffer(): Promise<RTCSessionDescriptionInit> {
     if (this.closed) throw new Error('RTCPeerConnection is closed')
+    this.onOfferCreated()
     return { type: 'offer', sdp: this.buildSdp() }
   }
 
@@ -520,12 +526,23 @@ export function createLoopbackNetwork(initial?: LoopbackNetworkOptions): Loopbac
 
   const registry = new Map<string, LoopbackPeerConnectionImpl>()
   const rooms = new Map<string, Map<string, Discovery>>()
+  let offerCount = 0
+  let replaceTrackCount = 0
 
   const getMetrics = () => ({ rttMs, route })
 
   const RTCPeerConnection = class extends LoopbackPeerConnectionImpl {
     constructor() {
-      super(registry, getMetrics)
+      super(
+        registry,
+        getMetrics,
+        () => {
+          offerCount += 1
+        },
+        () => {
+          replaceTrackCount += 1
+        }
+      )
     }
   } as unknown as RTCPeerConnectionConstructor
 
@@ -587,6 +604,12 @@ export function createLoopbackNetwork(initial?: LoopbackNetworkOptions): Loopbac
     },
     getActivePeerConnectionCount() {
       return registry.size
+    },
+    getOfferCount() {
+      return offerCount
+    },
+    getReplaceTrackCount() {
+      return replaceTrackCount
     }
   }
 }

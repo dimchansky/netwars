@@ -1589,6 +1589,112 @@ body,
   white-space: nowrap;
 }
 
+.nw-mp-peer-audio {
+  flex: 1 0 100%;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.nw-peer-mute-btn {
+  padding: 3px 8px;
+  font-size: 0.72rem;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.nw-mp-peer-audio input[type='range'],
+.nw-mp-flight-pilot-row input[type='range'] {
+  flex: 1 1 80px;
+  min-width: 0;
+  max-width: 160px;
+  accent-color: var(--nw-hi);
+  touch-action: pan-x;
+}
+
+.nw-mic-select {
+  min-width: 0;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nw-card-flight-menu {
+  max-height: 92dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.nw-mp-flight-mic-actions {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.nw-mp-flight-mic-actions > button {
+  flex: 1 1 auto;
+}
+
+.nw-mp-release-mic-btn {
+  flex: 0 0 auto !important;
+  white-space: nowrap;
+}
+
+.nw-mp-flight-mic-row {
+  margin-bottom: 0;
+}
+
+.nw-mp-flight-pilots-wrap {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.nw-mp-flight-pilots {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 140px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-top: 6px;
+}
+
+.nw-mp-flight-pilot-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 0.78rem;
+  min-width: 0;
+}
+
+.nw-mp-flight-pilot-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nw-mp-flight-pilot-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 140px;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
 /* --- MP Step 3: Authentic Name & Live Score Screen --- */
 
 .nw-mp-name-form {
@@ -1780,6 +1886,10 @@ body,
     max-width: 100%;
     width: 100%;
   }
+  .nw-mic-select {
+    max-width: 100%;
+    width: 100%;
+  }
 }
 
 @media (max-width: 560px) {
@@ -1816,6 +1926,12 @@ body,
   }
   .nw-mp-peer-list {
     max-height: 110px;
+  }
+  .nw-mp-flight-actions {
+    gap: 6px;
+  }
+  .nw-mp-flight-pilots {
+    max-height: 104px;
   }
   .nw-mp-connect-slot {
     height: 42px;

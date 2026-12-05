@@ -38,7 +38,7 @@ import {
   generateRoomName,
   generateRoomPassword
 } from '../net/invite'
-import type { MicStatus } from '@dimchansky/meshpost/voice'
+import type { MicStatus, VoiceSnapshot } from '@dimchansky/meshpost/voice'
 import type { PeerInfo, RoomUiSnapshot } from '../net/room'
 import type { MenuModelSlot } from '../render/renderer'
 
@@ -119,7 +119,11 @@ export interface UiCallbacks {
   onMpResumeFlight(): void
   onMpReturnToLobby(): void
   onMpToggleMic(): void
+  onMpStopMic(): void
   onMpUnlockVoice(): void
+  onMpSetPeerMuted(peerId: string, muted: boolean): void
+  onMpSetPeerVolume(peerId: string, volume: number): void
+  onMpSwitchMicDevice(deviceId: string): void
   onMpPingPeer(peerId: string): Promise<number | null>
   onRegeneratePilotIdentity(): Promise<void>
   // Mobile / Gyroscope callbacks
@@ -149,6 +153,14 @@ function formatMicLabel(status: MicStatus, upper = false): string {
   if (status === 'muted') return `${prefix}: MUTED`
   if (status === 'requesting') return `${prefix}: ...`
   return `${prefix}: OFF`
+}
+
+/** Format a peer's inline voice badge while suppressing speaking when muted or deafened. */
+export function formatPeerVoiceBadge(peerId: string, voice: VoiceSnapshot): string {
+  if (voice.mutedPeers.includes(peerId)) return ' 🔇 MUTED'
+  if (!voice.deafened && voice.speakingPeers.includes(peerId)) return ' ● SPEAKING'
+  if (voice.remotePeers.includes(peerId)) return ' 🎤'
+  return ''
 }
 
 function formatPeerRoleLabel(p: PeerInfo): string {
@@ -197,9 +209,21 @@ export class GameUi {
   private mpNoticeEl: HTMLDivElement | null = null
   private mpMicBtnEl: HTMLButtonElement | null = null
   private mpMicBtnUpper = false
+  private mpReleaseMicBtnEl: HTMLButtonElement | null = null
+  private mpFlightMicRowEl: HTMLElement | null = null
+  private mpFlightMicSelectEl: HTMLSelectElement | null = null
+  private mpSettingsMicSelectEl: HTMLSelectElement | null = null
   private mpVoiceUnlockBtnEl: HTMLButtonElement | null = null
   private mpPeerVoiceEls = new Map<string, HTMLElement>()
+  private mpPeerAudioEls = new Map<
+    string,
+    {
+      muteBtn: HTMLButtonElement
+      volInput: HTMLInputElement
+    }
+  >()
   private mpLobbyStructureKey: string | null = null
+  private mpFlightMenuStructureKey: string | null = null
   private mpPeerCardEls = new Map<
     string,
     {
@@ -209,6 +233,10 @@ export class GameUi {
     }
   >()
   private mpClaimPromptBtn: HTMLButtonElement | null = null
+  private draggingRangeEl: HTMLInputElement | null = null
+  private pendingRenderAfterDrag = false
+  private audioInputDevices: { deviceId: string; label: string }[] = []
+  private readonly deferredSelectRefresh = new Set<HTMLSelectElement>()
   private modal: ModalView = 'none'
   private settingsTab: SettingsTab = 'general'
   private settingsScrollTop = 0
@@ -219,6 +247,8 @@ export class GameUi {
   private pointerLockBanner = false
   private contextLostBanner = false
   private readonly handleRemapKey: (e: KeyboardEvent) => void
+  private readonly handleDragEnd: () => void
+  private readonly handleDeviceChange: () => void
 
   constructor(
     container: HTMLElement,
@@ -274,6 +304,115 @@ export class GameUi {
       this.render()
     }
     window.addEventListener('keydown', this.handleRemapKey, true)
+
+    this.handleDragEnd = () => {
+      if (this.draggingRangeEl === null) return
+      this.draggingRangeEl = null
+      if (this.pendingRenderAfterDrag) {
+        this.pendingRenderAfterDrag = false
+        this.render()
+      }
+    }
+    window.addEventListener('pointerup', this.handleDragEnd)
+    window.addEventListener('pointercancel', this.handleDragEnd)
+    window.addEventListener('blur', this.handleDragEnd)
+
+    this.handleDeviceChange = () => {
+      void this.refreshAudioInputDevices()
+    }
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
+      navigator.mediaDevices.addEventListener('devicechange', this.handleDeviceChange)
+    }
+  }
+
+  get isDraggingRange(): boolean {
+    return this.draggingRangeEl !== null
+  }
+
+  requestRenderOrDefer(): void {
+    if (this.draggingRangeEl !== null) {
+      this.pendingRenderAfterDrag = true
+      return
+    }
+    this.render()
+  }
+
+  async refreshAudioInputDevices(): Promise<void> {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      const seen = new Set<string>()
+      const inputs: { deviceId: string; label: string }[] = []
+      let idx = 0
+      for (const d of devices) {
+        if (d.kind !== 'audioinput' || !d.deviceId || seen.has(d.deviceId)) continue
+        seen.add(d.deviceId)
+        idx += 1
+        inputs.push({
+          deviceId: d.deviceId,
+          label: d.label.trim() || `Microphone ${idx}`
+        })
+      }
+      this.audioInputDevices = inputs
+      const selectedId = this.getSettings().voiceDeviceId
+      if (this.mpSettingsMicSelectEl?.isConnected) {
+        this.populateMicSelect(this.mpSettingsMicSelectEl, selectedId)
+      }
+      if (this.mpFlightMicSelectEl?.isConnected) {
+        this.populateMicSelect(this.mpFlightMicSelectEl, selectedId)
+      }
+      this.syncFlightMicVisibility(this.getMpState()?.snapshot ?? null)
+    } catch {
+      // Ignore enumerateDevices restrictions in headless or locked-down contexts.
+    }
+  }
+
+  private populateMicSelect(sel: HTMLSelectElement, selectedId: string): void {
+    if (document.activeElement === sel) {
+      this.deferredSelectRefresh.add(sel)
+      return
+    }
+    this.deferredSelectRefresh.delete(sel)
+    const opts: HTMLOptionElement[] = []
+    const defOpt = document.createElement('option')
+    defOpt.value = ''
+    defOpt.textContent = 'System Default'
+    opts.push(defOpt)
+
+    let hasSelected = selectedId === ''
+    for (const d of this.audioInputDevices) {
+      const opt = document.createElement('option')
+      opt.value = d.deviceId
+      opt.textContent = d.label
+      if (d.deviceId === selectedId) hasSelected = true
+      opts.push(opt)
+    }
+    if (!hasSelected && selectedId) {
+      const savedOpt = document.createElement('option')
+      savedOpt.value = selectedId
+      savedOpt.textContent = 'Saved Microphone'
+      opts.push(savedOpt)
+    }
+    sel.replaceChildren(...opts)
+    sel.value = selectedId
+  }
+
+  private syncFlightMicVisibility(snap: RoomUiSnapshot | null): void {
+    const status = snap?.voice.micStatus ?? 'off'
+    const micActive = status === 'live' || status === 'muted' || status === 'requesting'
+    if (this.mpReleaseMicBtnEl) {
+      this.mpReleaseMicBtnEl.style.display = micActive ? 'inline-block' : 'none'
+    }
+    if (this.mpFlightMicRowEl) {
+      this.mpFlightMicRowEl.style.display =
+        micActive || this.audioInputDevices.length >= 2 ? 'flex' : 'none'
+    }
+  }
+
+  private bindRangeDrag(slider: HTMLInputElement): void {
+    slider.addEventListener('pointerdown', () => {
+      this.draggingRangeEl = slider
+    })
   }
 
   setPointerLockBanner(show: boolean): void {
@@ -308,6 +447,9 @@ export class GameUi {
     this.remapNotice = null
     this.settingsScrollTop = 0
     this.render()
+    if (modal === 'settings') {
+      void this.refreshAudioInputDevices()
+    }
   }
 
   closeModal(): void {
@@ -447,6 +589,32 @@ export class GameUi {
     return true
   }
 
+  private computeMpFlightMenuStructureKey(snap: RoomUiSnapshot): string {
+    const peersKey = snap.peers.map((p) => `${p.peerId}:${p.name}`).join('|')
+    return `${snap.roomName}\x1f${peersKey}`
+  }
+
+  /**
+   * Patch Multiplayer Flight Menu pilot badges, mute buttons, volume sliders, and mic controls
+   * in-place without clobbering active range drags or open microphone dropdowns.
+   */
+  updateMpFlightMenuUi(snap: RoomUiSnapshot): boolean {
+    const mp = this.getMpState()
+    if (
+      !mp ||
+      mp.view !== 'flight_menu' ||
+      this.modal !== 'none' ||
+      this.mpFlightMenuStructureKey === null
+    ) {
+      return false
+    }
+    if (this.computeMpFlightMenuStructureKey(snap) !== this.mpFlightMenuStructureKey) {
+      return false
+    }
+    this.updateMpVoiceUi(snap)
+    return true
+  }
+
   /**
    * Patch multiplayer voice controls, notices, and peer speaking badges in-place across
    * Lobby, Name Entry, and Flight Menu so 180 ms speaking updates never rebuild DOM nodes.
@@ -459,6 +627,7 @@ export class GameUi {
       this.mpMicBtnEl.classList.toggle('nw-btn-hi', this.mpMicBtnUpper && v.micStatus === 'live')
       this.mpMicBtnEl.disabled = v.micStatus === 'requesting'
     }
+    this.syncFlightMicVisibility(snap)
     if (this.mpVoiceUnlockBtnEl) {
       this.mpVoiceUnlockBtnEl.style.display = v.autoplayBlocked ? 'inline-block' : 'none'
     }
@@ -472,15 +641,20 @@ export class GameUi {
       this.mpNameNoticeEl.style.display = noticeMsg ? 'block' : 'none'
     }
     if (this.mpPeerVoiceEls.size > 0) {
-      const speakingSet = new Set(v.speakingPeers)
-      const remoteSet = new Set(v.remotePeers)
       for (const [peerId, badge] of this.mpPeerVoiceEls.entries()) {
-        if (speakingSet.has(peerId)) {
-          badge.textContent = ' ● SPEAKING'
-        } else if (remoteSet.has(peerId)) {
-          badge.textContent = ' 🎤'
-        } else {
-          badge.textContent = ''
+        badge.textContent = formatPeerVoiceBadge(peerId, v)
+      }
+    }
+    if (this.mpPeerAudioEls.size > 0) {
+      const mutedSet = new Set(v.mutedPeers)
+      for (const [peerId, controls] of this.mpPeerAudioEls.entries()) {
+        const isMuted = mutedSet.has(peerId)
+        controls.muteBtn.textContent = isMuted ? 'Unmute' : 'Mute'
+        controls.muteBtn.classList.toggle('nw-btn-hi', isMuted)
+        controls.muteBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false')
+        if (controls.volInput !== this.draggingRangeEl) {
+          const vol = snap.peerVolumes[peerId] ?? 1
+          controls.volInput.value = String(vol)
         }
       }
     }
@@ -691,11 +865,20 @@ export class GameUi {
     this.mpNoticeEl = null
     this.mpMicBtnEl = null
     this.mpMicBtnUpper = false
+    this.mpReleaseMicBtnEl = null
+    this.mpFlightMicRowEl = null
+    this.mpFlightMicSelectEl = null
+    this.mpSettingsMicSelectEl = null
     this.mpVoiceUnlockBtnEl = null
     this.mpPeerVoiceEls.clear()
+    this.mpPeerAudioEls.clear()
     this.mpLobbyStructureKey = null
+    this.mpFlightMenuStructureKey = null
     this.mpPeerCardEls.clear()
     this.mpClaimPromptBtn = null
+    this.draggingRangeEl = null
+    this.pendingRenderAfterDrag = false
+    this.deferredSelectRefresh.clear()
 
     if (this.modal === 'settings') {
       this.root.className = 'nw-overlay-root active'
@@ -778,6 +961,12 @@ export class GameUi {
 
   dispose(): void {
     window.removeEventListener('keydown', this.handleRemapKey, true)
+    window.removeEventListener('pointerup', this.handleDragEnd)
+    window.removeEventListener('pointercancel', this.handleDragEnd)
+    window.removeEventListener('blur', this.handleDragEnd)
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.removeEventListener) {
+      navigator.mediaDevices.removeEventListener('devicechange', this.handleDeviceChange)
+    }
     this.root.remove()
     this.banner.remove()
   }
@@ -1428,8 +1617,7 @@ export class GameUi {
           el('div', 'nw-hint', 'No other pilots in this room yet. Share the invite link!')
         )
       } else {
-        const speakingSet = new Set(snap.voice.speakingPeers)
-        const remoteSet = new Set(snap.voice.remotePeers)
+        const mutedSet = new Set(snap.voice.mutedPeers)
         const list = el('div', 'nw-mp-peer-list')
         for (const p of snap.peers) {
           const card = el('div', 'nw-mp-peer-card')
@@ -1443,11 +1631,7 @@ export class GameUi {
             verifiedBadge.title = `Verified ECDSA P-256 ID: ${p.userId}`
             main.appendChild(verifiedBadge)
           }
-          const voiceSpan = el(
-            'span',
-            'nw-peer-voice',
-            speakingSet.has(p.peerId) ? ' ● SPEAKING' : remoteSet.has(p.peerId) ? ' 🎤' : ''
-          )
+          const voiceSpan = el('span', 'nw-peer-voice', formatPeerVoiceBadge(p.peerId, snap.voice))
           voiceSpan.dataset.voicePeer = p.peerId
           this.mpPeerVoiceEls.set(p.peerId, voiceSpan)
           main.appendChild(voiceSpan)
@@ -1482,7 +1666,41 @@ export class GameUi {
           meta.appendChild(pingBtn)
           card.appendChild(meta)
 
+          const isMuted = mutedSet.has(p.peerId)
+          const audioRow = el('div', 'nw-mp-peer-audio')
+          const muteBtn = el(
+            'button',
+            `nw-btn nw-btn-sm nw-peer-mute-btn${isMuted ? ' nw-btn-hi' : ''}`,
+            isMuted ? 'Unmute' : 'Mute'
+          ) as HTMLButtonElement
+          muteBtn.type = 'button'
+          muteBtn.dataset.menuUtility = 'true'
+          muteBtn.dataset.testid = `mp-mute-${p.peerId}`
+          muteBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false')
+          muteBtn.addEventListener('click', () => {
+            const curMuted = muteBtn.getAttribute('aria-pressed') === 'true'
+            this.callbacks.onMpSetPeerMuted(p.peerId, !curMuted)
+          })
+
+          const volInput = document.createElement('input')
+          volInput.type = 'range'
+          volInput.min = '0'
+          volInput.max = '1'
+          volInput.step = '0.05'
+          volInput.value = String(snap.peerVolumes[p.peerId] ?? 1)
+          volInput.setAttribute('aria-label', `Volume for ${p.name}`)
+          volInput.dataset.testid = `mp-vol-${p.peerId}`
+          this.bindRangeDrag(volInput)
+          volInput.addEventListener('input', () => {
+            this.callbacks.onMpSetPeerVolume(p.peerId, Number(volInput.value))
+          })
+
+          audioRow.appendChild(muteBtn)
+          audioRow.appendChild(volInput)
+          card.appendChild(audioRow)
+
           this.mpPeerCardEls.set(p.peerId, { roleEl, netEl, clockEl })
+          this.mpPeerAudioEls.set(p.peerId, { muteBtn, volInput })
           list.appendChild(card)
         }
         peersBar.appendChild(list)
@@ -1629,7 +1847,11 @@ export class GameUi {
 
   private renderMultiplayerFlightMenu(mp: MultiplayerUiState): void {
     const snap = mp.snapshot
-    const card = el('div', 'nw-card')
+    const s = this.getSettings()
+    if (snap) {
+      this.mpFlightMenuStructureKey = this.computeMpFlightMenuStructureKey(snap)
+    }
+    const card = el('div', 'nw-card nw-card-flight-menu')
     card.appendChild(el('h2', 'nw-heading', 'MULTIPLAYER MENU'))
     card.appendChild(
       el(
@@ -1657,12 +1879,14 @@ export class GameUi {
     this.mpVoiceUnlockBtnEl = unlockBtn
     card.appendChild(unlockBtn)
 
-    const actions = el('div', 'nw-actions')
-    const resumeBtn = el('button', 'nw-btn nw-btn-hi', 'RESUME FLIGHT')
+    const actions = el('div', 'nw-actions nw-mp-flight-actions')
+    const resumeBtn = el('button', 'nw-btn nw-btn-hi nw-mp-flight-resume', 'RESUME FLIGHT')
+    resumeBtn.type = 'button'
     resumeBtn.addEventListener('click', () => this.callbacks.onMpResumeFlight())
     actions.appendChild(resumeBtn)
 
     if (snap) {
+      const micRow = el('div', 'nw-mp-flight-mic-actions')
       const micBtn = el(
         'button',
         `nw-btn${snap.voice.micStatus === 'live' ? ' nw-btn-hi active' : ''}`,
@@ -1674,23 +1898,113 @@ export class GameUi {
       micBtn.addEventListener('click', () => this.callbacks.onMpToggleMic())
       this.mpMicBtnEl = micBtn
       this.mpMicBtnUpper = true
-      actions.appendChild(micBtn)
+      micRow.appendChild(micBtn)
+
+      const releaseBtn = el(
+        'button',
+        'nw-btn nw-btn-sm nw-mp-release-mic-btn',
+        'RELEASE MIC'
+      ) as HTMLButtonElement
+      releaseBtn.type = 'button'
+      releaseBtn.dataset.testid = 'mp-release-mic-btn'
+      releaseBtn.addEventListener('click', () => this.callbacks.onMpStopMic())
+      this.mpReleaseMicBtnEl = releaseBtn
+      micRow.appendChild(releaseBtn)
+      actions.appendChild(micRow)
+
+      const deviceRow = el('div', 'nw-field nw-mp-flight-mic-row')
+      deviceRow.appendChild(el('span', '', 'Microphone'))
+      const deviceSel = document.createElement('select')
+      deviceSel.className = 'nw-mic-select'
+      deviceSel.dataset.testid = 'mp-flight-mic-device'
+      this.populateMicSelect(deviceSel, s.voiceDeviceId)
+      deviceSel.addEventListener('change', () => {
+        this.callbacks.onMpSwitchMicDevice(deviceSel.value)
+      })
+      deviceSel.addEventListener('blur', () => {
+        if (this.deferredSelectRefresh.has(deviceSel)) {
+          this.populateMicSelect(deviceSel, this.getSettings().voiceDeviceId)
+        }
+      })
+      deviceRow.appendChild(deviceSel)
+      this.mpFlightMicRowEl = deviceRow
+      this.mpFlightMicSelectEl = deviceSel
+      actions.appendChild(deviceRow)
+      this.syncFlightMicVisibility(snap)
     }
 
     const settingsBtn = el('button', 'nw-btn', 'SETTINGS')
+    settingsBtn.type = 'button'
     settingsBtn.addEventListener('click', () => this.openModal('settings'))
     actions.appendChild(settingsBtn)
 
     const lobbyBtn = el('button', 'nw-btn', 'RETURN TO LOBBY')
+    lobbyBtn.type = 'button'
     lobbyBtn.addEventListener('click', () => this.callbacks.onMpReturnToLobby())
     actions.appendChild(lobbyBtn)
 
     const leaveBtn = el('button', 'nw-btn nw-btn-primary', 'LEAVE ROOM')
+    leaveBtn.type = 'button'
     leaveBtn.addEventListener('click', () => this.callbacks.onMpLeaveRoom())
     actions.appendChild(leaveBtn)
 
     card.appendChild(actions)
+
+    if (snap && snap.peers.length > 0) {
+      const pilotsSection = el('div', 'nw-mp-flight-pilots-wrap')
+      pilotsSection.appendChild(el('div', 'nw-section-label', `Room Pilots (${snap.peers.length})`))
+      const pilotsList = el('div', 'nw-mp-flight-pilots')
+      const mutedSet = new Set(snap.voice.mutedPeers)
+      for (const p of snap.peers) {
+        const row = el('div', 'nw-mp-flight-pilot-row')
+        const info = el('div', 'nw-mp-flight-pilot-info')
+        info.appendChild(el('span', 'nw-mp-peer-name', p.name))
+        const voiceSpan = el('span', 'nw-peer-voice', formatPeerVoiceBadge(p.peerId, snap.voice))
+        voiceSpan.dataset.voicePeer = p.peerId
+        this.mpPeerVoiceEls.set(p.peerId, voiceSpan)
+        info.appendChild(voiceSpan)
+        row.appendChild(info)
+
+        const controls = el('div', 'nw-mp-flight-pilot-controls')
+        const isMuted = mutedSet.has(p.peerId)
+        const muteBtn = el(
+          'button',
+          `nw-btn nw-btn-sm nw-peer-mute-btn${isMuted ? ' nw-btn-hi' : ''}`,
+          isMuted ? 'Unmute' : 'Mute'
+        ) as HTMLButtonElement
+        muteBtn.type = 'button'
+        muteBtn.dataset.testid = `mp-flight-mute-${p.peerId}`
+        muteBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false')
+        muteBtn.addEventListener('click', () => {
+          const curMuted = muteBtn.getAttribute('aria-pressed') === 'true'
+          this.callbacks.onMpSetPeerMuted(p.peerId, !curMuted)
+        })
+
+        const volInput = document.createElement('input')
+        volInput.type = 'range'
+        volInput.min = '0'
+        volInput.max = '1'
+        volInput.step = '0.05'
+        volInput.value = String(snap.peerVolumes[p.peerId] ?? 1)
+        volInput.setAttribute('aria-label', `Volume for ${p.name}`)
+        volInput.dataset.testid = `mp-flight-vol-${p.peerId}`
+        this.bindRangeDrag(volInput)
+        volInput.addEventListener('input', () => {
+          this.callbacks.onMpSetPeerVolume(p.peerId, Number(volInput.value))
+        })
+
+        controls.appendChild(muteBtn)
+        controls.appendChild(volInput)
+        row.appendChild(controls)
+        this.mpPeerAudioEls.set(p.peerId, { muteBtn, volInput })
+        pilotsList.appendChild(row)
+      }
+      pilotsSection.appendChild(pilotsList)
+      card.appendChild(pilotsSection)
+    }
+
     this.root.appendChild(card)
+    void this.refreshAudioInputDevices()
   }
 
   private renderLevelIntro(): void {
@@ -2160,6 +2474,22 @@ export class GameUi {
       body.appendChild(
         rangeField('Voice Volume', s.voiceVolume, 0, 1, 0.05, (v) => update({ voiceVolume: v }))
       )
+
+      const micRow = el('div', 'nw-field')
+      micRow.appendChild(el('span', '', 'Microphone Input'))
+      const micSel = document.createElement('select')
+      micSel.className = 'nw-mic-select'
+      micSel.dataset.testid = 'settings-mic-device'
+      this.populateMicSelect(micSel, s.voiceDeviceId)
+      micSel.addEventListener('change', () => update({ voiceDeviceId: micSel.value }))
+      micSel.addEventListener('blur', () => {
+        if (this.deferredSelectRefresh.has(micSel)) {
+          this.populateMicSelect(micSel, this.getSettings().voiceDeviceId)
+        }
+      })
+      this.mpSettingsMicSelectEl = micSel
+      micRow.appendChild(micSel)
+      body.appendChild(micRow)
     } else if (this.settingsTab === 'controls') {
       const steerField = selectField(
         'Steering Control',

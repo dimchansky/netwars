@@ -101,7 +101,8 @@ function syncTouchConfig(): void {
   })
 }
 
-function applySettings(next: UserSettings): void {
+function applySettings(next: UserSettings, opts?: { skipMicSwitch?: boolean }): void {
+  const prevVoiceDeviceId = settings.voiceDeviceId
   settings = next
   saveSettings(settings)
   renderer.setGraphicsMode(settings.graphicsMode)
@@ -111,6 +112,9 @@ function applySettings(next: UserSettings): void {
   keyboard.setBindings(settings.keyBindings)
   keyboard.setVoiceKeyCodes(settings.voiceKeyCodes)
   mpRoom?.setVoiceConfig(settings.voiceVolume, settings.voiceDeafened)
+  if (!opts?.skipMicSwitch && settings.voiceDeviceId !== prevVoiceDeviceId) {
+    void mpRoom?.switchMicDevice(settings.voiceDeviceId || null)
+  }
   mouse.setMode(settings.controlMode)
   mouse.setSensitivity(settings.mouseSensitivity)
   gyro.setConfig(
@@ -230,9 +234,11 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
 
   const room = new NetWarsRoom(normalizedInvite, settings.playerName || 'Pilot', {
     volume: settings.voiceVolume,
-    deafened: settings.voiceDeafened
+    deafened: settings.voiceDeafened,
+    deviceId: settings.voiceDeviceId || null
   })
   mpRoom = room
+  let lastMicStatus = room.getVoiceSnapshot().micStatus
 
   room.onUpdate = () => {
     if (mpRoom !== room || !mpUi) return
@@ -251,10 +257,12 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
         (active.type === 'text' || active.type === 'password' || active.type === 'url') &&
         active.closest('.nw-overlay-root') !== null
       if (!editingInput && !ui.updateMpPeersUi(snap)) {
-        ui.render()
+        ui.requestRenderOrDefer()
       }
     } else if (mpUi.view === 'flight_menu' && !ui.hasOpenModal) {
-      ui.updateMpVoiceUi(snap)
+      if (!ui.updateMpFlightMenuUi(snap)) {
+        ui.requestRenderOrDefer()
+      }
     }
   }
 
@@ -262,9 +270,24 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     if (mpRoom !== room || !mpUi) return
     const snap = room.getUiSnapshot()
     mpUi.snapshot = snap
-    touch.setVoiceState(snap.voice.micStatus)
+    const nextMicStatus = snap.voice.micStatus
+    touch.setVoiceState(nextMicStatus)
+    if ((lastMicStatus === 'off' || lastMicStatus === 'requesting') && nextMicStatus === 'live') {
+      void ui.refreshAudioInputDevices()
+    }
+    lastMicStatus = nextMicStatus
     if (!ui.hasOpenModal) {
       ui.updateMpVoiceUi(snap)
+    }
+  }
+
+  room.onVoiceDeviceReset = () => {
+    if (mpRoom !== room) return
+    if (settings.voiceDeviceId !== '') {
+      applySettings({ ...settings, voiceDeviceId: '' }, { skipMicSwitch: true })
+      if (ui.hasOpenModal || mpUi?.view === 'flight_menu') {
+        ui.requestRenderOrDefer()
+      }
     }
   }
 
@@ -549,9 +572,21 @@ const ui = new GameUi(
       audio.unlock()
       toggleMultiplayerMic()
     },
+    onMpStopMic() {
+      mpRoom?.stopMic()
+    },
     onMpUnlockVoice() {
       audio.unlock()
       mpRoom?.unlockVoicePlayback()
+    },
+    onMpSetPeerMuted(peerId: string, muted: boolean) {
+      mpRoom?.setPeerMuted(peerId, muted)
+    },
+    onMpSetPeerVolume(peerId: string, volume: number) {
+      mpRoom?.setPeerVolume(peerId, volume)
+    },
+    onMpSwitchMicDevice(deviceId: string) {
+      applySettings({ ...settings, voiceDeviceId: deviceId })
     },
     onMpPingPeer(peerId: string) {
       return mpRoom ? mpRoom.pingPeer(peerId) : Promise.resolve(null)

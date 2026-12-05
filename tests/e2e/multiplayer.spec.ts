@@ -165,11 +165,21 @@ test.describe('P2P Multiplayer via BroadcastChannel (tabSignaling)', () => {
     await pageB.getByTestId('mp-peers-toggle').click()
     await expect(pageB.locator('.nw-peer-verified')).toHaveCount(1)
 
-    // Interactive RPC Ping button works in-place and fits mobile portrait (390x844) & landscape (844x390) with zero overflow
+    // Interactive RPC Ping + Voice v2 per-pilot Mute & Volume mixer in Lobby across 390x844 & 844x390
     const pingBtn = pageB.locator('.nw-peer-ping-btn').first()
     await expect(pingBtn).toBeVisible()
     await pingBtn.click()
     await expect(pageB.locator('.nw-mp-peer-net').first()).toContainText('ms', { timeout: 5_000 })
+
+    const lobbyMuteBtn = pageB.locator('.nw-peer-mute-btn').first()
+    await expect(lobbyMuteBtn).toHaveText('Mute')
+    await lobbyMuteBtn.click()
+    await expect(lobbyMuteBtn).toHaveText('Unmute')
+    await expect(pageB.locator('.nw-peer-voice').first()).toContainText('MUTED')
+
+    const lobbyVol = pageB.locator('.nw-mp-peer-audio input[type="range"]').first()
+    await lobbyVol.fill('0.5')
+    await expect(lobbyVol).toHaveValue('0.5')
 
     for (const vp of [
       { width: 390, height: 844 },
@@ -191,6 +201,32 @@ test.describe('P2P Multiplayer via BroadcastChannel (tabSignaling)', () => {
         cardOverflow: false
       })
     }
+
+    // Verify Settings -> General Microphone Input select renders cleanly
+    await pageB.getByRole('button', { name: 'Settings' }).click()
+    await pageB.getByTestId('settings-tab-general').click()
+    await expect(pageB.getByTestId('settings-mic-device')).toBeVisible()
+    await pageB.getByTestId('settings-done-btn').click()
+
+    // Verify ESC Multiplayer Flight Menu on 844x390 landscape keeps RESUME FLIGHT visible & Room Pilots mixer working
+    await pageA.setViewportSize({ width: 844, height: 390 })
+    await pageA.keyboard.press('Escape')
+    const resumeBtn = pageA.getByRole('button', { name: 'RESUME FLIGHT' })
+    await expect(resumeBtn).toBeVisible()
+    const resumeBox = await resumeBtn.boundingBox()
+    expect(resumeBox).not.toBeNull()
+    expect(resumeBox!.y + resumeBox!.height).toBeLessThanOrEqual(390)
+
+    const flightMuteBtn = pageA.locator('.nw-mp-flight-pilot-row .nw-peer-mute-btn').first()
+    await expect(flightMuteBtn).toHaveText('Mute')
+    await flightMuteBtn.click()
+    await expect(flightMuteBtn).toHaveText('Unmute')
+    await expect(pageA.locator('.nw-mp-flight-pilot-row .nw-peer-voice').first()).toContainText(
+      'MUTED'
+    )
+    const flightVol = pageA.locator('.nw-mp-flight-pilot-row input[type="range"]').first()
+    await flightVol.fill('0.5')
+    await expect(flightVol).toHaveValue('0.5')
 
     await context.close()
   })

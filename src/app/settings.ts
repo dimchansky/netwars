@@ -33,6 +33,7 @@ export interface UserSettings {
   voiceKeyCodes: string[]
   voiceVolume: number
   voiceDeafened: boolean
+  voiceDeviceId: string
   playerName: string
   wsRelayUrl: string
   turnBrokerUrl: string
@@ -66,6 +67,7 @@ export function defaultSettings(): UserSettings {
     voiceKeyCodes: [...DEFAULT_VOICE_KEY_CODES],
     voiceVolume: 1.0,
     voiceDeafened: false,
+    voiceDeviceId: '',
     playerName: 'Pilot',
     wsRelayUrl: '',
     turnBrokerUrl: '',
@@ -173,6 +175,8 @@ export function loadSettings(): UserSettings {
           ? Math.max(0, Math.min(1, parsed.voiceVolume))
           : defaults.voiceVolume,
       voiceDeafened: typeof parsed.voiceDeafened === 'boolean' ? parsed.voiceDeafened : false,
+      voiceDeviceId:
+        typeof parsed.voiceDeviceId === 'string' ? parsed.voiceDeviceId.trim().slice(0, 256) : '',
       playerName:
         typeof parsed.playerName === 'string' && parsed.playerName.trim().length > 0
           ? parsed.playerName.trim().slice(0, 16)

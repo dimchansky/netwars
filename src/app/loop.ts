@@ -6,6 +6,7 @@
  * Enforces MAX_CATCHUP_STEPS = 5.
  */
 
+import type { VoiceSnapshot } from '@dimchansky/meshpost/voice'
 import type { AudioBackend } from '../audio/backend'
 import { MAX_CATCHUP_STEPS, SINGLE_PLAYER_HZ } from '../core/constants'
 import { stepMultiplayer, type MultiplayerWorldState } from '../core/multiplayer'
@@ -55,6 +56,26 @@ export interface MultiplayerLoopSession {
   prevWorld: MultiplayerWorldState | null
   lastFlash: FlashKind
   menuOpen: boolean
+}
+
+/**
+ * Select non-slot (lobby/spectator) speaking pilot names for the cockpit HUD,
+ * suppressing indicators when local incoming audio is deafened or a peer is muted.
+ */
+export function selectExtraSpeakers(
+  voice: VoiceSnapshot,
+  slotPeerIds: ReadonlySet<string>,
+  peers: readonly { peerId: string; name: string }[]
+): string[] {
+  if (voice.deafened || voice.speakingPeers.length === 0) return []
+  const mutedSet = new Set(voice.mutedPeers)
+  const out: string[] = []
+  for (const peerId of voice.speakingPeers) {
+    if (slotPeerIds.has(peerId) || mutedSet.has(peerId)) continue
+    const peer = peers.find((p) => p.peerId === peerId)
+    out.push(peer?.name || peerId.slice(0, 6))
+  }
+  return out
 }
 
 export class GameLoop {
@@ -259,18 +280,14 @@ export class GameLoop {
     const { insetLeft, insetRight } = this.computeHudInsets(viewport.width, viewport.height)
     const steer = session.menuOpen ? DISABLED_STEER : this.lastSteer
     const voice = session.room.getVoiceSnapshot()
-    const extraSpeakers: string[] = []
-    if (voice.speakingPeers.length > 0) {
+    let extraSpeakers: string[] = []
+    if (!voice.deafened && voice.speakingPeers.length > 0) {
       const slotPeerIds = new Set<string>()
       for (const p of session.world.peers) {
         if (p) slotPeerIds.add(p.peerId)
       }
       const snap = session.room.getUiSnapshot()
-      for (const peerId of voice.speakingPeers) {
-        if (slotPeerIds.has(peerId)) continue
-        const peer = snap.peers.find((p) => p.peerId === peerId)
-        extraSpeakers.push(peer?.name || peerId.slice(0, 6))
-      }
+      extraSpeakers = selectExtraSpeakers(voice, slotPeerIds, snap.peers)
     }
     this.hud.renderMultiplayer(session.world, {
       graphicsMode: settings.graphicsMode,

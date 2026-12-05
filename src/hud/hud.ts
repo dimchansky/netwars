@@ -817,6 +817,8 @@ export class CockpitHud {
 
     // Compact live player scoreboard
     const speakingSet = opts.voice ? new Set(opts.voice.speakingPeers) : null
+    const mutedSet = opts.voice ? new Set(opts.voice.mutedPeers) : null
+    const deafened = Boolean(opts.voice?.deafened)
     ctx.font = `600 ${Math.max(11, Math.round(10.5 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
     for (let slot = 0; slot < 4; slot++) {
       if (!state.spectator && slot === state.mySlot) {
@@ -827,12 +829,18 @@ export class CockpitHud {
       } else {
         const p = state.peers[slot]
         if (p) {
-          const prefix = speakingSet?.has(p.peerId) ? '● ' : ''
+          const isMuted = mutedSet?.has(p.peerId) ?? false
+          const prefix = !deafened && !isMuted && speakingSet?.has(p.peerId) ? '● ' : ''
           const rtt = opts.peerRttMs?.[slot]
           const rttTag = rtt !== null && rtt !== undefined ? ` [${rtt}ms]` : ''
           ctx.fillStyle = ega(MP_SLOT_RADAR_COLORS[slot] ?? 10)
-          const suffix = p.status === 2 ? ' [AWAY]' : p.status === 1 ? ' [DEAD]' : ''
-          ctx.fillText(`${prefix}P${slot + 1} ${p.name}${rttTag}${suffix}: ${p.score}`, rightX, y)
+          const statusSuffix = p.status === 2 ? ' [AWAY]' : p.status === 1 ? ' [DEAD]' : ''
+          const mutedSuffix = isMuted ? ' [MUTED]' : ''
+          ctx.fillText(
+            `${prefix}P${slot + 1} ${p.name}${rttTag}${statusSuffix}${mutedSuffix}: ${p.score}`,
+            rightX,
+            y
+          )
           y += fontSize * 1.25
         }
       }
@@ -868,7 +876,7 @@ export class CockpitHud {
         y += fontSize * 1.25
       }
 
-      if (opts.extraSpeakers && opts.extraSpeakers.length > 0) {
+      if (!deafened && opts.extraSpeakers && opts.extraSpeakers.length > 0) {
         ctx.fillStyle = ega(11)
         const shown = opts.extraSpeakers.slice(0, 2)
         for (const name of shown) {
