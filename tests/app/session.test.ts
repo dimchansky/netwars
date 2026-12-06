@@ -253,32 +253,19 @@ function createHarness(opts?: {
     }),
     playEffect: vi.fn()
   }
-  const keyboard = {
-    setBindings: vi.fn(),
-    setVoiceKeyCodes: vi.fn(),
-    setFlightActive: vi.fn()
-  }
-  const mouse = {
-    locked: false,
-    setMode: vi.fn(),
-    setSensitivity: vi.fn(),
-    setFlightActive: vi.fn(),
-    requestLock: vi.fn(),
-    exitLock: vi.fn(),
-    get isLocked() {
-      return this.locked
-    }
-  }
-  const gyro = {
-    setConfig: vi.fn(),
-    requestPermission: vi.fn(() => Promise.resolve('granted' as const)),
-    calibrate: vi.fn(),
-    permissionState: 'needs_gesture' as const
-  }
-  const touch = {
-    setConfig: vi.fn(),
+  const input = {
+    pointerLocked: false,
+    applySettings: vi.fn(),
+    syncTouchConfig: vi.fn(),
     setFlightState: vi.fn(),
-    setVoiceState: vi.fn()
+    setVoiceState: vi.fn(),
+    requestPointerLock: vi.fn(),
+    exitPointerLock: vi.fn(),
+    get isPointerLocked() {
+      return this.pointerLocked
+    },
+    requestGyroPermission: vi.fn(() => Promise.resolve('granted' as const)),
+    gyroPermissionState: 'needs_gesture' as const
   }
   const mobile = {
     setFlightActive: vi.fn()
@@ -334,10 +321,7 @@ function createHarness(opts?: {
     initialSettings,
     renderer,
     audio,
-    keyboard,
-    mouse,
-    gyro,
-    touch,
+    input,
     mobile,
     ui,
     loop,
@@ -376,10 +360,7 @@ function createHarness(opts?: {
     campaign,
     renderer,
     audio,
-    keyboard,
-    mouse,
-    gyro,
-    touch,
+    input,
     mobile,
     ui,
     createdRooms,
@@ -605,7 +586,7 @@ describe('AppSession state machine', () => {
       expect(h.session.getMpState()?.view).toBe('flight')
       expect(h.loopSession).not.toBeNull()
       expect(h.loopSession?.menuOpen).toBe(false)
-      expect(h.mouse.requestLock).toHaveBeenCalledTimes(1)
+      expect(h.input.requestPointerLock).toHaveBeenCalledTimes(1)
 
       // ESC opens flight menu -> menuOpen reflects mpUi.view automatically
       h.session.handleEscapeKey()
@@ -614,12 +595,12 @@ describe('AppSession state machine', () => {
 
       // ESC again resumes flight AND unlocks audio + requests pointer lock (no drift vs Resume/Pause)
       h.audio.unlock.mockClear()
-      h.mouse.requestLock.mockClear()
+      h.input.requestPointerLock.mockClear()
       h.session.handleEscapeKey()
       expect(h.session.getMpState()?.view).toBe('flight')
       expect(h.loopSession?.menuOpen).toBe(false)
       expect(h.audio.unlock).toHaveBeenCalledTimes(1)
-      expect(h.mouse.requestLock).toHaveBeenCalledTimes(1)
+      expect(h.input.requestPointerLock).toHaveBeenCalledTimes(1)
 
       // Pointer unlock during flight opens flight menu; Pause resumes
       h.session.handlePointerUnlockDuringFlight()
@@ -629,14 +610,27 @@ describe('AppSession state machine', () => {
       expect(h.session.getMpState()?.view).toBe('flight')
       expect(h.loopSession?.menuOpen).toBe(false)
 
-      // Dead MP player with elapsed countdown respawns on Enter
+      // Dead MP player with elapsed countdown respawns on Enter and clears prevWorld for camera snap
       const world = h.loopSession!.world
+      h.loopSession!.prevWorld = structuredClone(world)
       world.player.shields = 0
       world.player.deathCountdown = 0
       h.audio.playEffect.mockClear()
       expect(h.session.handleConfirmKey()).toBe(true)
       expect(world.player.shields).toBeGreaterThan(0)
+      expect(h.loopSession!.prevWorld).toBeNull()
       expect(h.audio.playEffect).toHaveBeenCalledWith(4, 32)
+
+      // Changing playerName in Settings broadcasts setPlayerName to active MP room
+      const room = h.createdRooms[0]!.room
+      vi.mocked(room.setPlayerName).mockClear()
+      h.session.applySettings({ ...h.session.getSettings(), playerName: 'Viper' })
+      expect(room.setPlayerName).toHaveBeenCalledWith('Viper')
+
+      // Toggling mic while off exits pointer lock via FlightInput
+      h.input.exitPointerLock.mockClear()
+      h.session.toggleMultiplayerMic()
+      expect(h.input.exitPointerLock).toHaveBeenCalledTimes(1)
     })
 
     it('suppresses mouse.requestLock when touch controls are enabled and enforces modal/utility priority', () => {
@@ -656,7 +650,7 @@ describe('AppSession state machine', () => {
       h.setMenuUtilityFocused(false)
       expect(h.session.handleConfirmKey()).toBe(true)
       expect(h.campaign.phase).toBe('playing')
-      expect(h.mouse.requestLock).not.toHaveBeenCalled()
+      expect(h.input.requestPointerLock).not.toHaveBeenCalled()
 
       // Open modal intercepts Escape/Pause/Voice
       h.ui.modalOpen = true

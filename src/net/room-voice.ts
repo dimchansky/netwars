@@ -279,7 +279,8 @@ export class RoomVoiceController {
       !this.switchInFlight &&
       normalized === this.deviceId &&
       this.voice.micStatus !== 'error' &&
-      this.voice.micError === null
+      this.voice.micError === null &&
+      this.voice.micStopReason === null
     ) {
       return this.voice.micStatus
     }
@@ -295,6 +296,20 @@ export class RoomVoiceController {
       if (this.voice.micError !== null && (prevStatus === 'live' || prevStatus === 'muted')) {
         this.deviceId = prevDevice
         this.onDeviceSync?.(prevDevice)
+      } else if (
+        status === 'off' &&
+        this.voice.micError === null &&
+        (prevStatus === 'live' || prevStatus === 'muted') &&
+        this.voice.deviceId !== normalized
+      ) {
+        // Active track ended mid-swap (hardware disconnect) so switchDevice returned early;
+        // re-sync the library's target device while off so the next toggleMic uses `normalized`.
+        const settled = await this.voice.switchDevice(normalized)
+        if (this.closed || !this.voice || seq !== this.switchSeq) {
+          return settled
+        }
+        this.deviceId = normalized
+        return settled
       } else if (
         prevStatus === 'requesting' &&
         status === 'live' &&

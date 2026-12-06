@@ -27,6 +27,25 @@ describe('KeyboardInput latch semantics & safety', () => {
     expect(kbd.consumeFrameKeys()).toEqual({})
   })
 
+  it('keeps multi-bound continuous actions held until every bound physical key is released', () => {
+    const kbd = new KeyboardInput()
+    kbd.setFlightActive(true)
+    const prevent = vi.fn()
+
+    // Hold both ShiftLeft and ShiftRight (both bound to `shift`)
+    kbd.onKeyDown({ code: 'ShiftLeft', preventDefault: prevent })
+    kbd.onKeyDown({ code: 'ShiftRight', preventDefault: prevent })
+    expect(kbd.consumeFrameKeys()).toEqual({ shift: 'held' })
+
+    // Releasing ShiftRight while ShiftLeft is still down must keep `shift` held
+    kbd.onKeyUp({ code: 'ShiftRight' })
+    expect(kbd.consumeFrameKeys()).toEqual({ shift: 'held' })
+
+    // Releasing ShiftLeft finally releases `shift`
+    kbd.onKeyUp({ code: 'ShiftLeft' })
+    expect(kbd.consumeFrameKeys()).toEqual({})
+  })
+
   it('fires edge-triggered actions (missile, zoom) only once per physical key press', () => {
     const kbd = new KeyboardInput()
     kbd.setFlightActive(true)
@@ -162,7 +181,11 @@ describe('KeyboardInput latch semantics & safety', () => {
 
     // Ignored when typing in an input
     const p3 = vi.fn()
-    kbd.onKeyDown({ code: 'KeyC', target: { tagName: 'INPUT' } as unknown as EventTarget, preventDefault: p3 })
+    kbd.onKeyDown({
+      code: 'KeyC',
+      target: { tagName: 'INPUT' } as unknown as EventTarget,
+      preventDefault: p3
+    })
     expect(voiceHits).toBe(1)
     expect(p3).not.toHaveBeenCalled()
   })

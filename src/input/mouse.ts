@@ -23,6 +23,21 @@ export const MOUSE_BASE_SCALE = 0.22
 
 export type ControlMode = 'keyboard' | 'mouse_normal' | 'mouse_reversed'
 
+/**
+ * Map normalized `[-1, 1]` stick or tilt axes `(nx, ny)` into authentic DOS flight-box
+ * `MouseSteeringInput` centered at `(MOUSE_PARK_X, MOUSE_PARK_Y)`.
+ */
+export function normalizedStickToMouseInput(
+  nx: number,
+  ny: number,
+  sensitivity: number
+): MouseSteeringInput {
+  const sens = clamp(sensitivity, 0.4, 2.0)
+  const mouseX = clamp(Math.round(MOUSE_PARK_X + nx * 160 * sens), MOUSE_BOX_MIN_X, MOUSE_BOX_MAX_X)
+  const mouseY = clamp(Math.round(MOUSE_PARK_Y + ny * 100 * sens), MOUSE_BOX_MIN_Y, MOUSE_BOX_MAX_Y)
+  return { enabled: true, mouseX, mouseY }
+}
+
 export class MouseInput {
   private mode: ControlMode = 'keyboard'
   private sensitivity = 1.0
@@ -32,6 +47,7 @@ export class MouseInput {
   private fireLatched = false
   private missileLatched = false
   private locked = false
+  private suppressNextUnlockCallback = false
   private flightActive = false
   private canvas: HTMLCanvasElement | null = null
   private doc: Document | null = null
@@ -80,13 +96,15 @@ export class MouseInput {
       const targetDoc = this.doc ?? (typeof document !== 'undefined' ? document : null)
       const nowLocked = this.canvas !== null && targetDoc?.pointerLockElement === this.canvas
       const wasLocked = this.locked
+      const suppressed = this.suppressNextUnlockCallback
+      this.suppressNextUnlockCallback = false
       this.locked = nowLocked
       if (!nowLocked) {
         this.fireHeld = false
         this.center()
       }
       this.onPointerLockChange?.(nowLocked)
-      if (!nowLocked && wasLocked && this.flightActive && this.mode !== 'keyboard') {
+      if (!suppressed && !nowLocked && wasLocked && this.flightActive && this.mode !== 'keyboard') {
         this.onPointerUnlockDuringFlight?.()
       }
     }
@@ -162,10 +180,11 @@ export class MouseInput {
   exitLock(): void {
     const targetDoc = this.doc ?? (typeof document !== 'undefined' ? document : null)
     if (targetDoc && targetDoc.pointerLockElement) {
+      this.suppressNextUnlockCallback = true
       try {
         targetDoc.exitPointerLock()
       } catch {
-        // Ignore
+        this.suppressNextUnlockCallback = false
       }
     }
   }

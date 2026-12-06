@@ -6,25 +6,23 @@
  * `src/core/` stays 100% untouched and desktop/mobile cross-play remains completely fair.
  */
 
-import { isFullscreen, isFullscreenSupported, toggleFullscreen } from '../app/mobile'
-import type { TouchHandedness } from '../app/settings'
 import type { MouseSteeringInput } from '../core/player'
-import type { MicStatus } from '@dimchansky/meshpost/voice'
-import type { FrameKeyMap, KeyLatch, KeyName } from '../core/types'
+import type { FrameKeyMap, KeyName } from '../core/types'
 import type { GyroPermissionState } from './gyro'
-import {
-  MOUSE_BOX_MAX_X,
-  MOUSE_BOX_MAX_Y,
-  MOUSE_BOX_MIN_X,
-  MOUSE_BOX_MIN_Y,
-  MOUSE_PARK_X,
-  MOUSE_PARK_Y
-} from './mouse'
+import { MOUSE_PARK_X, MOUSE_PARK_Y, normalizedStickToMouseInput } from './mouse'
 
 export const TOUCH_PARK_X = MOUSE_PARK_X // 316
 export const TOUCH_PARK_Y = MOUSE_PARK_Y // 171
 
+export type TouchHandedness = 'left_stick' | 'right_stick'
+export type TouchMicStatus = 'off' | 'requesting' | 'live' | 'muted' | 'error'
 export type DeathConfirmPromptMode = 'none' | 'continue' | 'respawn'
+
+export interface TouchFullscreenPort {
+  isSupported(): boolean
+  isFullscreen(): boolean
+  toggle(): void | Promise<void>
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v))
@@ -57,18 +55,7 @@ export function computeStickSteering(
   const nx = dirX * scaledMag
   const ny = dirY * scaledMag
 
-  const sens = clamp(sensitivity, 0.4, 2.0)
-  const mouseX = clamp(
-    Math.round(TOUCH_PARK_X + nx * 160 * sens),
-    MOUSE_BOX_MIN_X,
-    MOUSE_BOX_MAX_X
-  )
-  const mouseY = clamp(
-    Math.round(TOUCH_PARK_Y + ny * 100 * sens),
-    MOUSE_BOX_MIN_Y,
-    MOUSE_BOX_MAX_Y
-  )
-  return { enabled: true, mouseX, mouseY }
+  return normalizedStickToMouseInput(nx, ny, sensitivity)
 }
 
 /**
@@ -95,6 +82,7 @@ export interface TouchControlsCallbacks {
   onGyroActivateTap(): void
   onGyroCalibrateTap(): void
   onMicTap(): void
+  fullscreen?: TouchFullscreenPort
 }
 
 const EDGE_TRIGGERED_TOUCH_KEYS = new Set<KeyName>(['missile', 'zoom_in', 'zoom_out'])
@@ -111,12 +99,13 @@ export class TouchControls {
   private readonly micBtn: HTMLButtonElement
   private readonly fsBtn: HTMLButtonElement | null
   private readonly deathPromptBtn: HTMLButtonElement
+  private readonly keyButtons: HTMLButtonElement[] = []
 
   private enabled = false
   private flightActive = false
   private isMultiplayer = false
   private isSpectator = false
-  private micStatus: MicStatus = 'off'
+  private micStatus: TouchMicStatus = 'off'
   private sensitivity = 1.0
   private deadzone = 0.12
   private gyroEnabled = false
@@ -139,8 +128,8 @@ export class TouchControls {
   }
 
   private readonly handleFullscreenChange = (): void => {
-    if (this.fsBtn) {
-      this.fsBtn.textContent = isFullscreen() ? 'EXIT FS' : 'FS'
+    if (this.fsBtn && this.callbacks.fullscreen) {
+      this.fsBtn.textContent = this.callbacks.fullscreen.isFullscreen() ? 'EXIT FS' : 'FS'
     }
   }
 
@@ -162,13 +151,14 @@ export class TouchControls {
     })
     topBar.appendChild(menuBtn)
 
-    if (isFullscreenSupported()) {
+    const fullscreen = this.callbacks.fullscreen
+    if (fullscreen?.isSupported()) {
       this.fsBtn = this.makeSimpleButton(
-        isFullscreen() ? 'EXIT FS' : 'FS',
+        fullscreen.isFullscreen() ? 'EXIT FS' : 'FS',
         'nw-touch-pill',
         'touch-fs-btn',
         () => {
-          void toggleFullscreen()
+          void fullscreen.toggle()
         }
       )
       topBar.appendChild(this.fsBtn)
@@ -176,13 +166,18 @@ export class TouchControls {
       this.fsBtn = null
     }
 
-    this.gyroBtn = this.makeSimpleButton('CAL', 'nw-touch-pill nw-touch-pill-hi', 'touch-gyro-btn', () => {
-      if (this.gyroPermission === 'needs_gesture') {
-        this.callbacks.onGyroActivateTap()
-      } else {
-        this.callbacks.onGyroCalibrateTap()
+    this.gyroBtn = this.makeSimpleButton(
+      'CAL',
+      'nw-touch-pill nw-touch-pill-hi',
+      'touch-gyro-btn',
+      () => {
+        if (this.gyroPermission === 'needs_gesture') {
+          this.callbacks.onGyroActivateTap()
+        } else {
+          this.callbacks.onGyroCalibrateTap()
+        }
       }
-    })
+    )
     this.gyroBtn.style.display = 'none'
     topBar.appendChild(this.gyroBtn)
 
@@ -220,11 +215,20 @@ export class TouchControls {
 
     const throttleRow = document.createElement('div')
     throttleRow.className = 'nw-touch-subrow'
-    throttleRow.appendChild(this.makeKeyButton('SPD −', 'ctrl', 'nw-touch-btn-sm', 'touch-throttle-down'))
-    throttleRow.appendChild(this.makeKeyButton('SPD +', 'shift', 'nw-touch-btn-sm', 'touch-throttle-up'))
+    throttleRow.appendChild(
+      this.makeKeyButton('SPD −', 'ctrl', 'nw-touch-btn-sm', 'touch-throttle-down')
+    )
+    throttleRow.appendChild(
+      this.makeKeyButton('SPD +', 'shift', 'nw-touch-btn-sm', 'touch-throttle-up')
+    )
     this.actionCluster.appendChild(throttleRow)
 
-    this.missileBtn = this.makeKeyButton('MISSILE', 'missile', 'nw-touch-btn-secondary', 'touch-missile-btn')
+    this.missileBtn = this.makeKeyButton(
+      'MISSILE',
+      'missile',
+      'nw-touch-btn-secondary',
+      'touch-missile-btn'
+    )
     this.actionCluster.appendChild(this.missileBtn)
 
     this.fireBtn = this.makeKeyButton('FIRE', 'fire', 'nw-touch-btn-fire', 'touch-fire-btn')
@@ -285,7 +289,7 @@ export class TouchControls {
     this.syncDom()
   }
 
-  setVoiceState(status: MicStatus): void {
+  setVoiceState(status: TouchMicStatus): void {
     this.micStatus = status
     this.syncMicButton()
   }
@@ -305,8 +309,14 @@ export class TouchControls {
       const fallback = Math.min(148, maxInset)
       return { insetLeft: fallback, insetRight: fallback }
     }
-    const leftEdge = Math.min(stickRect.left, actionRect.left) === stickRect.left ? stickRect.right : actionRect.right
-    const rightEdge = Math.max(stickRect.right, actionRect.right) === actionRect.right ? vw - actionRect.left : vw - stickRect.left
+    const leftEdge =
+      Math.min(stickRect.left, actionRect.left) === stickRect.left
+        ? stickRect.right
+        : actionRect.right
+    const rightEdge =
+      Math.max(stickRect.right, actionRect.right) === actionRect.right
+        ? vw - actionRect.left
+        : vw - stickRect.left
     return {
       insetLeft: Math.min(maxInset, Math.max(0, Math.ceil(leftEdge + 6))),
       insetRight: Math.min(maxInset, Math.max(0, Math.ceil(rightEdge + 6)))
@@ -362,7 +372,7 @@ export class TouchControls {
     }
     for (const key of this.tappedKeys) {
       if (!out[key]) {
-        out[key] = 'tapped' as KeyLatch
+        out[key] = 'tapped'
       }
     }
     this.tappedKeys.clear()
@@ -388,7 +398,11 @@ export class TouchControls {
     this.fireBtn.style.display = this.isSpectator ? 'none' : ''
     this.missileBtn.style.display = this.isSpectator ? 'none' : ''
 
-    if (this.gyroEnabled && this.gyroPermission !== 'unsupported' && this.gyroPermission !== 'denied') {
+    if (
+      this.gyroEnabled &&
+      this.gyroPermission !== 'unsupported' &&
+      this.gyroPermission !== 'denied'
+    ) {
       this.gyroBtn.style.display = 'inline-flex'
       this.gyroBtn.textContent =
         this.gyroPermission === 'needs_gesture' ? 'ACTIVATE GYRO' : 'CAL GYRO'
@@ -426,6 +440,7 @@ export class TouchControls {
     this.pendingNeutralPulse = false
     this.updateKnobVisual(0, 0)
     for (const set of this.heldPointers.values()) set.clear()
+    for (const btn of this.keyButtons) btn.classList.remove('pressed')
     this.tappedKeys.clear()
   }
 
@@ -501,6 +516,7 @@ export class TouchControls {
 
     const pointers = new Set<number>()
     this.heldPointers.set(key, pointers)
+    this.keyButtons.push(btn)
 
     const release = (pointerId: number): void => {
       pointers.delete(pointerId)

@@ -13,10 +13,7 @@ import { saveSettings, type TouchControlsMode, type UserSettings } from './setti
 import type { RetroAudioBackend } from '../audio/retro'
 import { createMultiplayerWorld, respawnMultiplayerPlayer } from '../core/multiplayer'
 import { BorlandLcgRng } from '../core/rng'
-import type { GyroInput } from '../input/gyro'
-import type { KeyboardInput } from '../input/keyboard'
-import type { MouseInput } from '../input/mouse'
-import type { TouchControls } from '../input/touch'
+import type { FlightInput } from '../input/flight-input'
 import { loadOrCreatePilotIdentity, regeneratePilotIdentity } from '../net/identity'
 import {
   buildInviteUrl,
@@ -32,12 +29,7 @@ import { clearReloadState } from '../net/reclaim'
 import { NetWarsRoom, type RoomUiSnapshot } from '../net/room'
 import type { RoomVoiceController } from '../net/room-voice'
 import type { GameRenderer } from '../render/renderer'
-import type {
-  GameUi,
-  MultiplayerDraftPatch,
-  MultiplayerUiState,
-  UiCallbacks
-} from '../ui/screens'
+import type { GameUi, MultiplayerDraftPatch, MultiplayerUiState, UiCallbacks } from '../ui/screens'
 
 export type SessionRendererPort = Pick<
   GameRenderer,
@@ -49,24 +41,17 @@ export type SessionAudioPort = Pick<
   'setEnabled' | 'setVolume' | 'setPaused' | 'isRunning' | 'unlock' | 'playEffect'
 >
 
-export type SessionKeyboardPort = Pick<
-  KeyboardInput,
-  'setBindings' | 'setVoiceKeyCodes' | 'setFlightActive'
->
-
-export type SessionMousePort = Pick<
-  MouseInput,
-  'setMode' | 'setSensitivity' | 'setFlightActive' | 'requestLock' | 'exitLock' | 'isLocked'
->
-
-export type SessionGyroPort = Pick<
-  GyroInput,
-  'setConfig' | 'requestPermission' | 'calibrate' | 'permissionState'
->
-
-export type SessionTouchPort = Pick<
-  TouchControls,
-  'setConfig' | 'setFlightState' | 'setVoiceState'
+export type SessionInputPort = Pick<
+  FlightInput,
+  | 'applySettings'
+  | 'syncTouchConfig'
+  | 'setFlightState'
+  | 'setVoiceState'
+  | 'requestPointerLock'
+  | 'exitPointerLock'
+  | 'isPointerLocked'
+  | 'requestGyroPermission'
+  | 'gyroPermissionState'
 >
 
 export interface SessionMobilePort {
@@ -170,10 +155,7 @@ export interface AppSessionPorts {
   initialSettings: UserSettings
   renderer: SessionRendererPort
   audio: SessionAudioPort
-  keyboard: SessionKeyboardPort
-  mouse: SessionMousePort
-  gyro: SessionGyroPort
-  touch: SessionTouchPort
+  input: SessionInputPort
   mobile: SessionMobilePort
   ui: SessionUiPort | ((host: SessionUiHost) => SessionUiPort)
   loop: SessionLoopPort | ((host: SessionLoopHost) => SessionLoopPort)
@@ -214,15 +196,8 @@ function defaultEnv(): AppSessionEnv {
       if (typeof window === 'undefined') return
       if (hash !== null) {
         window.history.replaceState(null, '', hash)
-      } else if (
-        window.location.hash.includes('c=') ||
-        window.location.hash.includes('room=')
-      ) {
-        window.history.replaceState(
-          null,
-          '',
-          window.location.pathname + window.location.search
-        )
+      } else if (window.location.hash.includes('c=') || window.location.hash.includes('room=')) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search)
       }
     },
     isMenuUtilityFocused: () => {
@@ -243,10 +218,7 @@ export class AppSession {
   private readonly campaign: SinglePlayerCampaign
   private readonly renderer: SessionRendererPort
   private readonly audio: SessionAudioPort
-  private readonly keyboard: SessionKeyboardPort
-  private readonly mouse: SessionMousePort
-  private readonly gyro: SessionGyroPort
-  private readonly touch: SessionTouchPort
+  private readonly input: SessionInputPort
   private readonly mobile: SessionMobilePort
   private readonly env: AppSessionEnv
   private readonly ui: SessionUiPort
@@ -259,10 +231,7 @@ export class AppSession {
     this.settings = ports.initialSettings
     this.renderer = ports.renderer
     this.audio = ports.audio
-    this.keyboard = ports.keyboard
-    this.mouse = ports.mouse
-    this.gyro = ports.gyro
-    this.touch = ports.touch
+    this.input = ports.input
     this.mobile = ports.mobile
     this.env = { ...defaultEnv(), ...ports.env }
 
@@ -326,40 +295,28 @@ export class AppSession {
 
   applySettings(next: UserSettings, opts?: { skipMicSwitch?: boolean }): void {
     const prevVoiceDeviceId = this.settings.voiceDeviceId
+    const prevPlayerName = this.settings.playerName
     this.settings = next
     this.env.saveSettings(this.settings)
     this.renderer.setGraphicsMode(this.settings.graphicsMode)
     this.renderer.setFramingMode(this.settings.framingMode)
     this.audio.setEnabled(this.settings.soundEnabled)
     this.audio.setVolume(this.settings.soundVolume)
-    this.keyboard.setBindings(this.settings.keyBindings)
-    this.keyboard.setVoiceKeyCodes(this.settings.voiceKeyCodes)
+    if (this.settings.playerName !== prevPlayerName) {
+      this.mpRoom?.setPlayerName(this.settings.playerName)
+    }
     this.mpRoom?.voice.setConfig(this.settings.voiceVolume, this.settings.voiceDeafened)
     if (!opts?.skipMicSwitch && this.settings.voiceDeviceId !== prevVoiceDeviceId) {
       void this.mpRoom?.voice.switchMicDevice(this.settings.voiceDeviceId || null)
     }
-    this.mouse.setMode(this.settings.controlMode)
-    this.mouse.setSensitivity(this.settings.mouseSensitivity)
-    this.gyro.setConfig(
-      this.settings.gyroEnabled,
-      this.settings.gyroSensitivity,
-      this.settings.gyroInvertedPitch,
-      this.settings.gyroInvertedYaw
-    )
-    this.syncTouchConfig()
+    const touchEnabled = this.env.shouldShowTouchControls(this.settings.touchControlsMode)
+    this.input.applySettings(this.settings, touchEnabled)
     this.syncCaptureState()
   }
 
   syncTouchConfig(): void {
     const touchEnabled = this.env.shouldShowTouchControls(this.settings.touchControlsMode)
-    this.touch.setConfig({
-      enabled: touchEnabled,
-      handedness: this.settings.touchHandedness,
-      sensitivity: this.settings.touchSensitivity,
-      deadzone: this.settings.touchDeadzone,
-      gyroEnabled: this.settings.gyroEnabled,
-      gyroPermission: this.gyro.permissionState
-    })
+    this.input.syncTouchConfig(this.settings, touchEnabled)
   }
 
   syncCaptureState(): void {
@@ -374,17 +331,15 @@ export class AppSession {
     const touchEnabled = this.env.shouldShowTouchControls(this.settings.touchControlsMode)
 
     this.renderer.setMenuFullViewport(!inGameplayCanvas)
-    this.keyboard.setFlightActive(inFlight)
-    this.mouse.setFlightActive(inFlight && !touchEnabled)
-    this.touch.setFlightState(inFlight, inMpFlight, Boolean(this.mpSession?.world.spectator))
-    this.touch.setVoiceState(this.mpRoom?.voice.getView().micStatus ?? 'off')
+    this.input.setFlightState(inFlight, inMpFlight, Boolean(this.mpSession?.world.spectator))
+    this.input.setVoiceState(this.mpRoom?.voice.getView().micStatus ?? 'off')
     this.mobile.setFlightActive(inFlight)
     this.audio.setPaused(!this.mpUi && this.campaign.phase === 'paused')
     this.ui.setPointerLockBanner(
       inFlight &&
         !touchEnabled &&
         this.settings.controlMode !== 'keyboard' &&
-        !this.mouse.isLocked
+        !this.input.isPointerLocked
     )
   }
 
@@ -392,7 +347,7 @@ export class AppSession {
     if (!this.mpRoom) return
     const status = this.mpRoom.voice.getView().micStatus
     if (status === 'off' || status === 'error') {
-      this.mouse.exitLock()
+      this.input.exitPointerLock()
     }
     void this.mpRoom.voice.toggleMic()
   }
@@ -417,12 +372,12 @@ export class AppSession {
           : ''
     const draftPrivateTopic = Boolean(
       cryptoOk &&
-        draftPassword.trim().length > 0 &&
-        (prefill
-          ? Boolean(prefill.privateTopic)
-          : hasSavedRoom
-            ? this.settings.lastPrivateTopic
-            : false)
+      draftPassword.trim().length > 0 &&
+      (prefill
+        ? Boolean(prefill.privateTopic)
+        : hasSavedRoom
+          ? this.settings.lastPrivateTopic
+          : false)
     )
     this.mpUi = {
       view: 'lobby',
@@ -456,9 +411,7 @@ export class AppSession {
 
     const hasInviteTurn = Boolean(invite.turnUrl)
     const effectiveTurnUrl =
-      invite.mode === 'tab'
-        ? undefined
-        : invite.turnUrl || this.settings.turnBrokerUrl || undefined
+      invite.mode === 'tab' ? undefined : invite.turnUrl || this.settings.turnBrokerUrl || undefined
     const effectiveTurnKey = !effectiveTurnUrl
       ? undefined
       : hasInviteTurn && invite.turnUrl !== this.settings.turnBrokerUrl
@@ -470,10 +423,7 @@ export class AppSession {
     const validWsUrl = rawWsUrl ? (validateWsRelayUrl(rawWsUrl) ?? undefined) : undefined
     const cleanPassword = invite.password?.trim().slice(0, 64) || undefined
     const effectivePrivateTopic = Boolean(
-      invite.privateTopic &&
-        cleanPassword &&
-        invite.mode !== 'tab' &&
-        this.env.canUseWebCrypto()
+      invite.privateTopic && cleanPassword && invite.mode !== 'tab' && this.env.canUseWebCrypto()
     )
 
     const normalizedInvite: InviteParams = {
@@ -512,7 +462,7 @@ export class AppSession {
       const snap = room.getUiSnapshot()
       this.mpUi.snapshot = snap
       this.mpUi.inviteUrl = buildInviteUrl(this.env.getLocationHref(), room.invite)
-      this.touch.setVoiceState(snap.voice.micStatus)
+      this.input.setVoiceState(snap.voice.micStatus)
       this.ui.syncMultiplayer('room')
     }
 
@@ -521,7 +471,7 @@ export class AppSession {
       const snap = room.getUiSnapshot()
       this.mpUi.snapshot = snap
       const nextMicStatus = snap.voice.micStatus
-      this.touch.setVoiceState(nextMicStatus)
+      this.input.setVoiceState(nextMicStatus)
       const micJustWentLive =
         (lastMicStatus === 'off' || lastMicStatus === 'requesting') && nextMicStatus === 'live'
       lastMicStatus = nextMicStatus
@@ -727,6 +677,7 @@ export class AppSession {
       this.mpSession.world.player.deathCountdown <= 0
     ) {
       respawnMultiplayerPlayer(this.mpSession.world)
+      this.mpSession.prevWorld = null
       this.audio.playEffect(4, 32)
       return true
     }
@@ -863,7 +814,7 @@ export class AppSession {
       this.settings.controlMode !== 'keyboard' &&
       !this.env.shouldShowTouchControls(this.settings.touchControlsMode)
     ) {
-      this.mouse.requestLock()
+      this.input.requestPointerLock()
     }
   }
 
@@ -1025,8 +976,11 @@ export class AppSession {
       },
       onMpSetPlayerName: (name) => {
         const clean = name.trim().slice(0, 16) || 'Pilot'
+        const changed = clean !== this.settings.playerName
         this.applySettings({ ...this.settings, playerName: clean })
-        this.mpRoom?.setPlayerName(clean)
+        if (!changed) {
+          this.mpRoom?.setPlayerName(clean)
+        }
       },
       onMpClaimSlot: (slot) => {
         this.audio.unlock()
@@ -1082,10 +1036,10 @@ export class AppSession {
         await this.env.regeneratePilotIdentity()
       },
       onRequestGyroPermission: () => {
-        void this.gyro.requestPermission()
+        void this.input.requestGyroPermission()
       },
       getGyroPermissionState: () => {
-        return this.gyro.permissionState
+        return this.input.gyroPermissionState
       }
     }
   }

@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { computeMouseTurnRates } from '../../src/core/player'
 import {
   computeGyroSteering,
-  sampleToScreenVector
+  GyroInput,
+  sampleToScreenVector,
+  type GyroPlatform
 } from '../../src/input/gyro'
 import { MOUSE_PARK_X, MOUSE_PARK_Y } from '../../src/input/mouse'
 
@@ -114,6 +116,76 @@ describe('input/gyro singularity-free gravity vector steering', () => {
       invertedYaw: true
     })
     expect(invertedYaw90.mouseX - MOUSE_PARK_X).toBe(-(right90.mouseX - MOUSE_PARK_X))
-    expect(computeMouseTurnRates(invertedYaw90.mouseX, invertedYaw90.mouseY).yawRate).toBeLessThan(0)
+    expect(computeMouseTurnRates(invertedYaw90.mouseX, invertedYaw90.mouseY).yawRate).toBeLessThan(
+      0
+    )
+  })
+})
+
+describe('GyroInput lifecycle via GyroPlatform seam', () => {
+  it('handles iOS needs_gesture -> NotAllowedError retry -> granted -> steering -> calibrate -> dispose', async () => {
+    let listener: ((e: DeviceOrientationEvent) => void) | null = null
+    let screenAngle = 0
+    const requestPermission = vi
+      .fn<() => Promise<'granted' | 'denied'>>()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('gesture required'), { name: 'NotAllowedError' })
+      )
+      .mockResolvedValueOnce('granted')
+
+    const platform: GyroPlatform = {
+      isSupported: () => true,
+      needsPermission: () => true,
+      requestPermission,
+      getScreenAngle: () => screenAngle,
+      addOrientationListener: vi.fn((fn) => {
+        listener = fn
+      }),
+      removeOrientationListener: vi.fn((fn) => {
+        if (listener === fn) listener = null
+      })
+    }
+
+    const gyro = new GyroInput(platform)
+    const permChanges = vi.fn()
+    gyro.onPermissionChange = permChanges
+
+    expect(gyro.permissionState).toBe('needs_gesture')
+    gyro.setConfig(true, 1.0, false, false)
+    expect(listener).toBeNull()
+
+    // Transient NotAllowedError keeps 'needs_gesture' so user can tap again
+    expect(await gyro.requestPermission()).toBe('needs_gesture')
+    expect(permChanges).toHaveBeenCalledTimes(1)
+    expect(listener).toBeNull()
+
+    // Second gesture succeeds and starts listening immediately
+    expect(await gyro.requestPermission()).toBe('granted')
+    expect(permChanges).toHaveBeenCalledTimes(2)
+    expect(listener).not.toBeNull()
+
+    // First sample establishes neutral (zero deflection); second sample banks right
+    listener!({ beta: 30, gamma: 0 } as DeviceOrientationEvent)
+    expect(gyro.getSteeringInput()).toEqual({
+      enabled: true,
+      mouseX: MOUSE_PARK_X,
+      mouseY: MOUSE_PARK_Y
+    })
+    listener!({ beta: 30, gamma: 20 } as DeviceOrientationEvent)
+    expect(gyro.getSteeringInput().mouseX).toBeGreaterThan(MOUSE_PARK_X)
+
+    // Calibrating re-centers neutral to current pose
+    gyro.calibrate()
+    expect(gyro.getSteeringInput()).toEqual({
+      enabled: true,
+      mouseX: MOUSE_PARK_X,
+      mouseY: MOUSE_PARK_Y
+    })
+
+    // Disabling or disposing detaches listener cleanly
+    screenAngle = 90
+    gyro.dispose()
+    expect(listener).toBeNull()
+    expect(platform.removeOrientationListener).toHaveBeenCalledTimes(1)
   })
 })

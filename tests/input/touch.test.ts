@@ -71,13 +71,21 @@ interface MockEl {
     add(c: string): void
     remove(c: string): void
     toggle(c: string, force?: boolean): void
+    contains(c: string): boolean
   }
   appendChild(child: MockEl): MockEl
   remove(): void
   addEventListener(type: string, fn: (e: unknown) => void): void
   dispatch(type: string, event: Record<string, unknown>): void
   setPointerCapture(id: number): void
-  getBoundingClientRect(): { left: number; top: number; width: number; height: number; right: number; bottom: number }
+  getBoundingClientRect(): {
+    left: number
+    top: number
+    width: number
+    height: number
+    right: number
+    bottom: number
+  }
   findByTestId(id: string): MockEl | null
 }
 
@@ -101,6 +109,9 @@ function createMockEl(tag: string): MockEl {
       toggle(c, force) {
         if (force === undefined ? !classes.has(c) : force) classes.add(c)
         else classes.delete(c)
+      },
+      contains(c) {
+        return classes.has(c)
       }
     },
     appendChild(child) {
@@ -158,6 +169,7 @@ describe('TouchControls multi-touch lifecycle', () => {
 
     const container = createMockEl('div')
     let menuTaps = 0
+    let fsToggles = 0
     const tc = new TouchControls(container as unknown as HTMLElement, {
       onMenuTap: () => {
         menuTaps += 1
@@ -165,7 +177,14 @@ describe('TouchControls multi-touch lifecycle', () => {
       onDeathConfirmTap: () => {},
       onGyroActivateTap: () => {},
       onGyroCalibrateTap: () => {},
-      onMicTap: () => {}
+      onMicTap: () => {},
+      fullscreen: {
+        isSupported: () => true,
+        isFullscreen: () => false,
+        toggle: () => {
+          fsToggles += 1
+        }
+      }
     })
     tc.setConfig({
       enabled: true,
@@ -214,11 +233,27 @@ describe('TouchControls multi-touch lifecycle', () => {
       mouseY: TOUCH_PARK_Y
     })
 
-    // Show death prompt, then leave flight -> must hide DOM element cleanly
+    // Show death prompt, hold fire button, then leave flight -> must hide prompt AND clear 'pressed' class
     tc.setDeathConfirmPrompt('continue')
     expect(deathBtn.style.display).toBe('block')
+    fireBtn.dispatch('pointerdown', { pointerId: 77 })
+    expect(fireBtn.classList.contains('pressed')).toBe(true)
     tc.setFlightState(false, false, false)
     expect(deathBtn.style.display).toBe('none')
+    expect(fireBtn.classList.contains('pressed')).toBe(false)
+
+    // Window blur while holding fire button clears 'pressed' class too
+    tc.setFlightState(true, false, false)
+    fireBtn.dispatch('pointerdown', { pointerId: 78 })
+    expect(fireBtn.classList.contains('pressed')).toBe(true)
+    for (const fn of winListeners.get('blur') ?? []) fn()
+    expect(fireBtn.classList.contains('pressed')).toBe(false)
+
+    // Fullscreen button wired via TouchFullscreenPort
+    const fsBtn = container.findByTestId('touch-fs-btn')!
+    expect(fsBtn.textContent).toBe('FS')
+    fsBtn.dispatch('click', {})
+    expect(fsToggles).toBe(1)
 
     // Simple button drag-off cancellation & pointerup/click deduplication
     const menuBtn = container.findByTestId('touch-menu-btn')!

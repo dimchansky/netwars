@@ -13,10 +13,8 @@ import type { MouseSteeringInput } from '../core/player'
 import type { Rng } from '../core/rng'
 import type { FlashKind, FrameKeyMap } from '../core/types'
 import type { CockpitHud } from '../hud/hud'
-import type { GyroInput } from '../input/gyro'
-import type { KeyboardInput } from '../input/keyboard'
-import type { MouseInput } from '../input/mouse'
-import { mergeFrameKeys, TOUCH_PARK_X, TOUCH_PARK_Y, type TouchControls } from '../input/touch'
+import type { FlightInput } from '../input/flight-input'
+import { MOUSE_PARK_X, MOUSE_PARK_Y } from '../input/mouse'
 import type { NetWarsRoom } from '../net/room'
 import type { RoomVoiceController } from '../net/room-voice'
 import type { GameRenderer, MenuModelSlot } from '../render/renderer'
@@ -27,6 +25,31 @@ export interface MenuRenderState {
   slots: MenuModelSlot[]
   showStars: boolean
 }
+
+export interface LoopClock {
+  now(): number
+  requestFrame(cb: (nowMs: number) => void): number
+  cancelFrame(id: number): void
+}
+
+export type LoopCampaignPort = Pick<
+  SinglePlayerCampaign,
+  'phase' | 'world' | 'prevWorld' | 'lastFlash' | 'level' | 'activeMessage' | 'step'
+>
+
+export type LoopRendererPort = Pick<
+  GameRenderer,
+  'renderWorld' | 'renderMultiplayerWorld' | 'renderMenuSlots' | 'renderTitle' | 'getViewportRect'
+>
+
+export type LoopHudPort = Pick<CockpitHud, 'render' | 'renderMultiplayer' | 'clear'>
+
+export type LoopAudioPort = Pick<RetroAudioBackend, 'playEffect'>
+
+export type LoopInputPort = Pick<
+  FlightInput,
+  'consumeFrameKeys' | 'consumeSteering' | 'setDeathConfirmPrompt' | 'getHorizontalInsets'
+>
 
 function isMenuRenderPhase(phase: CampaignPhase): boolean {
   return (
@@ -39,14 +62,22 @@ function isMenuRenderPhase(phase: CampaignPhase): boolean {
   )
 }
 
-const STEP_MS = 1000 / SINGLE_PLAYER_HZ // 54.925401 ms (authentic 18.2065 Hz)
+function defaultLoopClock(): LoopClock {
+  return {
+    now: () => performance.now(),
+    requestFrame: (cb) => window.requestAnimationFrame(cb),
+    cancelFrame: (id) => window.cancelAnimationFrame(id)
+  }
+}
+
+export const STEP_MS = 1000 / SINGLE_PLAYER_HZ // 54.925401 ms (authentic 18.2065 Hz)
 
 const EMPTY_KEYS: FrameKeyMap = {}
 
 const DISABLED_STEER: MouseSteeringInput = {
   enabled: false,
-  mouseX: TOUCH_PARK_X,
-  mouseY: TOUCH_PARK_Y
+  mouseX: MOUSE_PARK_X,
+  mouseY: MOUSE_PARK_Y
 }
 
 export type LoopRoom = Pick<
@@ -75,6 +106,7 @@ export interface MultiplayerLoopSession {
 const EMPTY_SPEAKERS: readonly string[] = Object.freeze([])
 
 export class GameLoop {
+  private readonly clock: LoopClock
   private rafId: number | null = null
   private running = false
   private lastTimestamp = 0
@@ -84,22 +116,22 @@ export class GameLoop {
   private onPhaseChange: () => void
 
   constructor(
-    private readonly campaign: SinglePlayerCampaign,
-    private readonly renderer: GameRenderer,
-    private readonly hud: CockpitHud,
-    private readonly audio: Pick<RetroAudioBackend, 'playEffect'>,
-    private readonly keyboard: KeyboardInput,
-    private readonly mouse: MouseInput,
-    private readonly touch: TouchControls,
-    private readonly gyro: GyroInput,
+    private readonly campaign: LoopCampaignPort,
+    private readonly renderer: LoopRendererPort,
+    private readonly hud: LoopHudPort,
+    private readonly audio: LoopAudioPort,
+    private readonly input: LoopInputPort,
     private getSettings: () => UserSettings,
     onPhaseChange: () => void,
     private readonly getMenuRenderState: () => MenuRenderState = () => ({
       slots: [],
       showStars: false
-    })
+    }),
+    clock?: Partial<LoopClock>
   ) {
     this.onPhaseChange = onPhaseChange
+    this.clock = { ...defaultLoopClock(), ...clock }
+    this.lastTimestamp = this.clock.now()
   }
 
   setMultiplayerSession(session: MultiplayerLoopSession | null): void {
@@ -111,49 +143,50 @@ export class GameLoop {
   start(): void {
     if (this.running) return
     this.running = true
-    this.lastTimestamp = performance.now()
+    this.lastTimestamp = this.clock.now()
     this.accumulator = 0
     const tick = (now: number): void => {
       this.rafId = null
       try {
-        this.frame(now)
+        this.stepFrame(now)
       } finally {
         if (this.running) {
-          this.rafId = window.requestAnimationFrame(tick)
+          this.rafId = this.clock.requestFrame(tick)
         }
       }
     }
-    this.rafId = window.requestAnimationFrame(tick)
+    this.rafId = this.clock.requestFrame(tick)
   }
 
   stop(): void {
     this.running = false
     if (this.rafId !== null) {
-      window.cancelAnimationFrame(this.rafId)
+      this.clock.cancelFrame(this.rafId)
       this.rafId = null
     }
   }
 
-  resetAccumulator(): void {
+  resetAccumulator(nowMs = this.clock.now()): void {
     this.accumulator = 0
-    this.lastTimestamp = performance.now()
+    this.lastTimestamp = nowMs
   }
 
-  private frame(now: number): void {
+  /** Advance one render/simulation frame at `nowMs` (public deterministic test seam). */
+  stepFrame(nowMs: number): void {
     const settings = this.getSettings()
 
     if (this.mpSession) {
-      this.frameMultiplayer(now, settings, this.mpSession)
+      this.frameMultiplayer(nowMs, settings, this.mpSession)
       return
     }
 
-    const dtMs = Math.min(Math.max(0, now - this.lastTimestamp), STEP_MS * MAX_CATCHUP_STEPS)
-    this.lastTimestamp = now
+    const dtMs = Math.min(Math.max(0, nowMs - this.lastTimestamp), STEP_MS * MAX_CATCHUP_STEPS)
+    this.lastTimestamp = nowMs
 
     const phase = this.campaign.phase
 
     if (isMenuRenderPhase(phase)) {
-      this.renderMenuFrame(now)
+      this.renderMenuFrame(nowMs)
       return
     }
 
@@ -164,8 +197,8 @@ export class GameLoop {
         this.accumulator -= STEP_MS
         steps += 1
 
-        const keys = this.readKeys()
-        const steer = this.readSteering()
+        const keys = this.input.consumeFrameKeys()
+        const steer = this.input.consumeSteering()
         this.lastSteer = steer
         const prevPhase = this.campaign.phase
         const { sounds, preStepShields } = this.campaign.step(keys, steer)
@@ -188,7 +221,7 @@ export class GameLoop {
 
     // Re-check phase after stepping so playing -> level_complete never flashes 1 frame of world+HUD
     if (isMenuRenderPhase(this.campaign.phase)) {
-      this.renderMenuFrame(now)
+      this.renderMenuFrame(nowMs)
       return
     }
 
@@ -197,7 +230,7 @@ export class GameLoop {
         this.campaign.phase === 'playing' &&
         this.campaign.world.player.shields <= 0 &&
         this.campaign.world.player.deathCountdown <= 0
-      this.touch.setDeathConfirmPrompt(canConfirmDeath ? 'continue' : 'none')
+      this.input.setDeathConfirmPrompt(canConfirmDeath ? 'continue' : 'none')
 
       const alpha =
         this.campaign.phase === 'playing' ? Math.max(0, Math.min(1, this.accumulator / STEP_MS)) : 1
@@ -208,7 +241,10 @@ export class GameLoop {
         this.campaign.lastFlash
       )
       const viewport = this.renderer.getViewportRect()
-      const { insetLeft, insetRight } = this.computeHudInsets(viewport.width, viewport.height)
+      const { insetLeft, insetRight } = this.input.getHorizontalInsets(
+        viewport.width,
+        viewport.height
+      )
       const steer = this.campaign.phase === 'playing' ? this.lastSteer : DISABLED_STEER
       this.hud.render(this.campaign.world, {
         level: this.campaign.level,
@@ -232,8 +268,8 @@ export class GameLoop {
     const dtMs = Math.min(Math.max(0, now - this.lastTimestamp), STEP_MS * MAX_CATCHUP_STEPS)
     this.lastTimestamp = now
 
-    // Advance per-peer snapshot interpolation clock once per rAF frame using performance.now()
-    session.room.advancePeerInterpolation(performance.now())
+    // Advance per-peer snapshot interpolation clock once per frame using the frame timestamp
+    session.room.advancePeerInterpolation(now)
 
     this.accumulator += dtMs
     let steps = 0
@@ -243,8 +279,8 @@ export class GameLoop {
 
       session.prevWorld = structuredClone(session.world)
       session.room.syncWorld(session.world)
-      const keys = session.menuOpen ? EMPTY_KEYS : this.readKeys()
-      const steer = session.menuOpen ? DISABLED_STEER : this.readSteering()
+      const keys = session.menuOpen ? EMPTY_KEYS : this.input.consumeFrameKeys()
+      const steer = session.menuOpen ? DISABLED_STEER : this.input.consumeSteering()
       this.lastSteer = steer
       const { hits, sats } = session.room.drainIncomingEvents()
       const result = stepMultiplayer(session.world, keys, session.rng, hits, sats, steer)
@@ -267,7 +303,7 @@ export class GameLoop {
       !session.world.spectator &&
       session.world.player.shields <= 0 &&
       session.world.player.deathCountdown <= 0
-    this.touch.setDeathConfirmPrompt(canRespawn ? 'respawn' : 'none')
+    this.input.setDeathConfirmPrompt(canRespawn ? 'respawn' : 'none')
 
     const alpha = Math.max(0, Math.min(1, this.accumulator / STEP_MS))
     const peerRender = session.room.samplePeerRenderStates()
@@ -280,7 +316,10 @@ export class GameLoop {
     )
 
     const viewport = this.renderer.getViewportRect()
-    const { insetLeft, insetRight } = this.computeHudInsets(viewport.width, viewport.height)
+    const { insetLeft, insetRight } = this.input.getHorizontalInsets(
+      viewport.width,
+      viewport.height
+    )
     const steer = session.menuOpen ? DISABLED_STEER : this.lastSteer
     const voice = session.room.voice.getView()
     let extraSpeakers: readonly string[] = EMPTY_SPEAKERS
@@ -307,7 +346,7 @@ export class GameLoop {
   }
 
   private renderMenuFrame(now: number): void {
-    this.touch.setDeathConfirmPrompt('none')
+    this.input.setDeathConfirmPrompt('none')
     this.hud.clear()
     const { slots, showStars } = this.getMenuRenderState()
     if (slots.length > 0) {
@@ -315,39 +354,5 @@ export class GameLoop {
     } else {
       this.renderer.renderTitle(now / 1000)
     }
-  }
-
-  private computeHudInsets(vw: number, vh: number): { insetLeft: number; insetRight: number } {
-    return this.touch.getHorizontalInsets(vw, vh)
-  }
-
-  /**
-   * Steering arbitration priority:
-   * 1. Touch virtual stick (active or 1-step release neutral pulse)
-   * 2. Gyroscope (when enabled & granted)
-   * 3. Desktop Pointer Lock mouse
-   */
-  private readSteering(): MouseSteeringInput {
-    const touchSteer = this.touch.consumeSteeringInput()
-    if (touchSteer.enabled) return touchSteer
-
-    const gyroSteer = this.gyro.getSteeringInput()
-    if (gyroSteer.enabled) return gyroSteer
-
-    return this.mouse.getSteeringInput()
-  }
-
-  private readKeys(): FrameKeyMap {
-    let keys = this.keyboard.consumeFrameKeys()
-    const touchKeys = this.touch.consumeFrameKeys()
-    keys = mergeFrameKeys(keys, touchKeys)
-
-    const mouseKeys: FrameKeyMap = {}
-    const mouseFire = this.mouse.consumeFireLatch()
-    if (mouseFire) mouseKeys.fire = mouseFire
-    const mouseMissile = this.mouse.consumeMissileLatch()
-    if (mouseMissile) mouseKeys.missile = mouseMissile
-
-    return mergeFrameKeys(keys, mouseKeys)
   }
 }

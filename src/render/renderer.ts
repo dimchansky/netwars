@@ -633,9 +633,16 @@ export class GameRenderer {
             : FLASH_HEX_NONE
     this.renderer.setClearColor(bgHex, 1)
 
+    const isNear = (a: Vec3, b: Vec3, maxDist = 8192): boolean =>
+      Math.abs(a[0] - b[0]) < maxDist &&
+      Math.abs(a[1] - b[1]) < maxDist &&
+      Math.abs(a[2] - b[2]) < maxDist
+
+    const interpCam =
+      prev !== null && prev.lifeId === curr.lifeId && isNear(prev.player.pos, curr.player.pos)
     const cam = interpolateTransform(
-      prev ? prev.player.pos : null,
-      prev ? prev.player.ori : null,
+      interpCam ? prev.player.pos : null,
+      interpCam ? prev.player.ori : null,
       curr.player.pos,
       curr.player.ori,
       alpha
@@ -667,11 +674,6 @@ export class GameRenderer {
       a[1] + (b[1] - a[1]) * alpha,
       a[2] + (b[2] - a[2]) * alpha
     ]
-
-    const isNear = (a: Vec3, b: Vec3, maxDist = 8192): boolean =>
-      Math.abs(a[0] - b[0]) < maxDist &&
-      Math.abs(a[1] - b[1]) < maxDist &&
-      Math.abs(a[2] - b[2]) < maxDist
 
     // 1. Remote peer ships, peer satellites, and remote shots
     for (let slot = 0; slot < 4; slot++) {
@@ -725,10 +727,7 @@ export class GameRenderer {
           const satQuat = prevPs
             ? slerpOrientationToQuaternion(prevPs.ori, ps.ori, alpha)
             : nwOriToThreeQuaternion(ps.ori)
-          const mesh = this.getPooledModel(
-            `mp_psat:${slot}`,
-            satelliteModelName(ps.kind, true)
-          )
+          const mesh = this.getPooledModel(`mp_psat:${slot}`, satelliteModelName(ps.kind, true))
           nwPosToThree(satPos, mesh.position)
           mesh.quaternion.copy(satQuat)
           this.dynamicGroup.add(mesh)
@@ -780,10 +779,7 @@ export class GameRenderer {
         const interp = prevSat
           ? interpolateTransform(prevSat.pos, prevSat.ori, sat.pos, sat.ori, alpha)
           : interpolateTransform(null, null, sat.pos, sat.ori, 1)
-        const mesh = this.getPooledModel(
-          'mp_mysat:0',
-          satelliteModelName(sat.kind, true)
-        )
+        const mesh = this.getPooledModel('mp_mysat:0', satelliteModelName(sat.kind, true))
         nwPosToThree(interp.pos, mesh.position)
         mesh.quaternion.copy(interp.quat)
         this.dynamicGroup.add(mesh)

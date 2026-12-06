@@ -7,7 +7,8 @@ import {
   MOUSE_BOX_MIN_Y,
   MOUSE_PARK_X,
   MOUSE_PARK_Y,
-  MouseInput
+  MouseInput,
+  normalizedStickToMouseInput
 } from '../../src/input/mouse'
 
 function createMockPointerLockHarness() {
@@ -127,5 +128,53 @@ describe('MouseInput flight-box, scaling, Pointer Lock fallback & Reversed Mouse
     m.setFlightActive(true) // redundant call should not snap back to center
     expect(m.getSteeringInput()).toEqual(before)
     m.detach(h.doc, h.win)
+  })
+
+  it('suppresses onPointerUnlockDuringFlight on programmatic exitLock() while still firing onPointerLockChange(false) and user ESC unlocks', () => {
+    const h = createMockPointerLockHarness()
+    const m = new MouseInput()
+    const lockChanges: boolean[] = []
+    let unlockDuringFlightCalls = 0
+    m.onPointerLockChange = (locked) => lockChanges.push(locked)
+    m.onPointerUnlockDuringFlight = () => {
+      unlockDuringFlightCalls += 1
+    }
+
+    m.attach(h.canvas, h.doc, h.win)
+    m.setMode('mouse_normal')
+    m.setFlightActive(true)
+    h.setLocked(true)
+    expect(lockChanges).toEqual([true])
+
+    // Programmatic exitLock() (e.g. voice mic toggle) must NOT open flight menu, but must update banner
+    m.exitLock()
+    expect(lockChanges).toEqual([true, false])
+    expect(unlockDuringFlightCalls).toBe(0)
+
+    // Subsequent user-initiated unlock (ESC) MUST fire onPointerUnlockDuringFlight
+    h.setLocked(true)
+    h.setLocked(false)
+    expect(lockChanges).toEqual([true, false, true, false])
+    expect(unlockDuringFlightCalls).toBe(1)
+
+    m.detach(h.doc, h.win)
+  })
+
+  it('maps normalized stick axes into clamped flight-box MouseSteeringInput', () => {
+    expect(normalizedStickToMouseInput(0, 0, 1.0)).toEqual({
+      enabled: true,
+      mouseX: MOUSE_PARK_X,
+      mouseY: MOUSE_PARK_Y
+    })
+    expect(normalizedStickToMouseInput(5, 5, 2.0)).toEqual({
+      enabled: true,
+      mouseX: MOUSE_BOX_MAX_X,
+      mouseY: MOUSE_BOX_MAX_Y
+    })
+    expect(normalizedStickToMouseInput(-5, -5, 2.0)).toEqual({
+      enabled: true,
+      mouseX: MOUSE_BOX_MIN_X,
+      mouseY: MOUSE_BOX_MIN_Y
+    })
   })
 })

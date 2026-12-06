@@ -11,26 +11,14 @@
  */
 
 import type { MouseSteeringInput } from '../core/player'
-import {
-  MOUSE_BOX_MAX_X,
-  MOUSE_BOX_MAX_Y,
-  MOUSE_BOX_MIN_X,
-  MOUSE_BOX_MIN_Y,
-  MOUSE_PARK_X,
-  MOUSE_PARK_Y
-} from './mouse'
+import { MOUSE_PARK_X, MOUSE_PARK_Y, normalizedStickToMouseInput } from './mouse'
 
 const DEG_TO_RAD = Math.PI / 180
 const RAD_TO_DEG = 180 / Math.PI
 const GYRO_DEADZONE_DEG = 2.5
 const GYRO_MAX_TILT_DEG = 35
 
-export type GyroPermissionState =
-  | 'unknown'
-  | 'granted'
-  | 'denied'
-  | 'needs_gesture'
-  | 'unsupported'
+export type GyroPermissionState = 'unknown' | 'granted' | 'denied' | 'needs_gesture' | 'unsupported'
 
 export interface GyroSample {
   beta: number
@@ -76,7 +64,7 @@ export function sampleToScreenVector(sample: GyroSample, screenAngle: number): G
   const uy = Math.sin(b)
   const uz = Math.cos(b) * Math.cos(g)
 
-  const normAngle = ((Math.round(screenAngle / 90) * 90) % 360 + 360) % 360
+  const normAngle = (((Math.round(screenAngle / 90) * 90) % 360) + 360) % 360
   switch (normAngle) {
     case 90:
       return { sx: -uy, sy: ux, sz: uz }
@@ -90,7 +78,7 @@ export function sampleToScreenVector(sample: GyroSample, screenAngle: number): G
 }
 
 function wrapDeg(deg: number): number {
-  let d = ((deg + 180) % 360 + 360) % 360 - 180
+  let d = ((((deg + 180) % 360) + 360) % 360) - 180
   if (d < -180) d += 360
   return d
 }
@@ -100,10 +88,6 @@ function applyAngularDeadzone(deg: number, deadzone: number, maxDeg: number): nu
   if (abs <= deadzone) return 0
   const scaled = Math.min(1, (abs - deadzone) / (maxDeg - deadzone))
   return Math.sign(deg) * scaled
-}
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v))
 }
 
 /**
@@ -133,31 +117,51 @@ export function computeGyroSteering(
   let ny = applyAngularDeadzone(pitchDeg, GYRO_DEADZONE_DEG, GYRO_MAX_TILT_DEG)
   if (opts.invertedPitch) ny = -ny
 
-  const sens = clamp(opts.sensitivity, 0.4, 2.0)
-  const mouseX = clamp(
-    Math.round(MOUSE_PARK_X + nx * 160 * sens),
-    MOUSE_BOX_MIN_X,
-    MOUSE_BOX_MAX_X
-  )
-  const mouseY = clamp(
-    Math.round(MOUSE_PARK_Y + ny * 100 * sens),
-    MOUSE_BOX_MIN_Y,
-    MOUSE_BOX_MAX_Y
-  )
+  return normalizedStickToMouseInput(nx, ny, opts.sensitivity)
+}
 
-  return { enabled: true, mouseX, mouseY }
+export interface GyroPlatform {
+  isSupported(): boolean
+  needsPermission(): boolean
+  requestPermission?: () => Promise<'granted' | 'denied'>
+  getScreenAngle(): number
+  addOrientationListener(fn: (e: DeviceOrientationEvent) => void): void
+  removeOrientationListener(fn: (e: DeviceOrientationEvent) => void): void
 }
 
 function getScreenAngle(): number {
   if (typeof window === 'undefined') return 0
-  if (typeof screen !== 'undefined' && screen.orientation && typeof screen.orientation.angle === 'number') {
+  if (
+    typeof screen !== 'undefined' &&
+    screen.orientation &&
+    typeof screen.orientation.angle === 'number'
+  ) {
     return screen.orientation.angle
   }
   const legacy = (window as unknown as { orientation?: number }).orientation
   return typeof legacy === 'number' ? legacy : 0
 }
 
+function defaultGyroPlatform(): GyroPlatform {
+  return {
+    isSupported: isGyroSupported,
+    needsPermission: needsGyroPermission,
+    requestPermission: () => {
+      const ctor = window.DeviceOrientationEvent as unknown as DeviceOrientationEventWithPermission
+      return ctor.requestPermission!()
+    },
+    getScreenAngle,
+    addOrientationListener(fn) {
+      window.addEventListener('deviceorientation', fn)
+    },
+    removeOrientationListener(fn) {
+      window.removeEventListener('deviceorientation', fn)
+    }
+  }
+}
+
 export class GyroInput {
+  private readonly platform: GyroPlatform
   private enabled = false
   private sensitivity = 1.0
   private invertedPitch = false
@@ -175,14 +179,15 @@ export class GyroInput {
     const sample: GyroSample = { beta: e.beta, gamma: e.gamma }
     this.latestSample = sample
     if (!this.neutral) {
-      this.neutral = sampleToScreenVector(sample, getScreenAngle())
+      this.neutral = sampleToScreenVector(sample, this.platform.getScreenAngle())
     }
   }
 
-  constructor() {
-    if (!isGyroSupported()) {
+  constructor(platform?: Partial<GyroPlatform>) {
+    this.platform = { ...defaultGyroPlatform(), ...platform }
+    if (!this.platform.isSupported()) {
       this.permission = 'unsupported'
-    } else if (needsGyroPermission()) {
+    } else if (this.platform.needsPermission()) {
       this.permission = 'needs_gesture'
     } else {
       this.permission = 'granted'
@@ -208,7 +213,7 @@ export class GyroInput {
     this.invertedPitch = invertedPitch
     this.invertedYaw = invertedYaw
 
-    if (!isGyroSupported()) {
+    if (!this.platform.isSupported()) {
       this.permission = 'unsupported'
       this.stopListening()
       return
@@ -226,20 +231,19 @@ export class GyroInput {
    * Must be invoked synchronously inside a user gesture click handler on iOS Safari 13+.
    */
   requestPermission(): Promise<GyroPermissionState> {
-    if (!isGyroSupported()) {
+    if (!this.platform.isSupported()) {
       this.permission = 'unsupported'
       this.onPermissionChange?.()
       return Promise.resolve(this.permission)
     }
-    const ctor = window.DeviceOrientationEvent as unknown as DeviceOrientationEventWithPermission
-    if (typeof ctor.requestPermission !== 'function') {
+    if (!this.platform.needsPermission() || typeof this.platform.requestPermission !== 'function') {
       this.permission = 'granted'
       if (this.enabled) this.startListening()
       this.onPermissionChange?.()
       return Promise.resolve(this.permission)
     }
     // Call synchronously before any await to satisfy iOS Safari gesture requirement
-    return ctor
+    return this.platform
       .requestPermission()
       .then((res) => {
         this.permission = res === 'granted' ? 'granted' : 'denied'
@@ -261,7 +265,7 @@ export class GyroInput {
 
   calibrate(): void {
     if (this.latestSample) {
-      this.neutral = sampleToScreenVector(this.latestSample, getScreenAngle())
+      this.neutral = sampleToScreenVector(this.latestSample, this.platform.getScreenAngle())
     } else {
       this.neutral = null
     }
@@ -271,7 +275,7 @@ export class GyroInput {
     if (!this.enabled || this.permission !== 'granted' || !this.latestSample || !this.neutral) {
       return { enabled: false, mouseX: MOUSE_PARK_X, mouseY: MOUSE_PARK_Y }
     }
-    return computeGyroSteering(this.latestSample, this.neutral, getScreenAngle(), {
+    return computeGyroSteering(this.latestSample, this.neutral, this.platform.getScreenAngle(), {
       sensitivity: this.sensitivity,
       invertedPitch: this.invertedPitch,
       invertedYaw: this.invertedYaw
@@ -285,12 +289,12 @@ export class GyroInput {
   private startListening(): void {
     if (this.listening) return
     this.listening = true
-    window.addEventListener('deviceorientation', this.handleOrientation)
+    this.platform.addOrientationListener(this.handleOrientation)
   }
 
   private stopListening(): void {
     if (!this.listening) return
     this.listening = false
-    window.removeEventListener('deviceorientation', this.handleOrientation)
+    this.platform.removeOrientationListener(this.handleOrientation)
   }
 }

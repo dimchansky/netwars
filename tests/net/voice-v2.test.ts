@@ -315,13 +315,32 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     expect(roomA.voice.getView().micStopReason).toBeNull()
 
     // 8. Meshpost 0.7.0 MicStopReason: unexpected hardware track 'ended' sets 'ended',
-    //    while explicit stopMic() sets 'stopped'.
+    //    re-selecting the same device clears micStopReason (no stale early return),
+    //    and mid-swap track 'ended' re-syncs voice.deviceId to the requested target device.
     lastStream!.triggerEnded()
     expect(roomA.voice.getView().micStatus).toBe('off')
     expect(roomA.voice.getView().micStopReason).toBe('ended')
 
+    expect(await roomA.voice.switchMicDevice('denied-mic')).toBe('off')
+    expect(roomA.voice.getView().micStopReason).toBeNull()
+
     expect(await roomA.voice.toggleMic()).toBe('live')
     expect(roomA.voice.getView().micStopReason).toBeNull()
+
+    // Hardware track ends while live switchMicDevice('slow-mic') is awaiting getUserMedia
+    pendingGate = { resolve: () => {} }
+    const liveStreamDuringSwap = lastStream!
+    const midSwapPromise = roomA.voice.switchMicDevice('slow-mic')
+    liveStreamDuringSwap.triggerEnded()
+    pendingGate.resolve()
+    expect(await midSwapPromise).toBe('off')
+    expect(roomA.voice.getView().deviceId).toBe('slow-mic')
+    pendingGate = null
+
+    // Next toggleMic() acquires 'slow-mic' (proving RoomVoiceController & Meshpost stayed in sync)
+    expect(await roomA.voice.toggleMic()).toBe('live')
+    expect(requestedDevices[requestedDevices.length - 1]).toBe('slow-mic')
+
     roomA.voice.stopMic()
     expect(roomA.voice.getView().micStatus).toBe('off')
     expect(roomA.voice.getView().micStopReason).toBe('stopped')

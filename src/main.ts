@@ -2,15 +2,17 @@ import './ui/styles.css'
 
 import { loadHighScores, SinglePlayerCampaign } from './app/campaign'
 import { GameLoop } from './app/loop'
-import { MobileErgonomics } from './app/mobile'
+import {
+  isFullscreen,
+  isFullscreenSupported,
+  MobileErgonomics,
+  toggleFullscreen
+} from './app/mobile'
 import { AppSession } from './app/session'
 import { loadSettings } from './app/settings'
 import { RetroAudioBackend } from './audio/retro'
 import { CockpitHud } from './hud/hud'
-import { GyroInput } from './input/gyro'
-import { KeyboardInput } from './input/keyboard'
-import { MouseInput } from './input/mouse'
-import { TouchControls } from './input/touch'
+import { FlightInput } from './input/flight-input'
 import { GameRenderer } from './render/renderer'
 import { GameUi } from './ui/screens'
 
@@ -24,42 +26,23 @@ const campaign = new SinglePlayerCampaign(undefined, loadHighScores())
 const renderer = new GameRenderer(root)
 const hud = new CockpitHud(root)
 const audio = new RetroAudioBackend()
-const keyboard = new KeyboardInput(initialSettings.keyBindings)
-const mouse = new MouseInput()
-const gyro = new GyroInput()
 const mobile = new MobileErgonomics(root)
-
-let session: AppSession | null = null
-
-const touch = new TouchControls(root, {
-  onMenuTap() {
-    session?.handleEscapeKey()
-  },
-  onDeathConfirmTap() {
-    session?.handleConfirmKey()
-  },
-  onGyroActivateTap() {
-    void gyro.requestPermission()
-  },
-  onGyroCalibrateTap() {
-    gyro.calibrate()
-  },
-  onMicTap() {
-    session?.toggleMultiplayerMic()
+const input = FlightInput.create(root, initialSettings.keyBindings, {
+  fullscreen: {
+    isSupported: isFullscreenSupported,
+    isFullscreen,
+    toggle: toggleFullscreen
   }
 })
 
 let gameUi: GameUi | null = null
 
-session = new AppSession({
+const session = new AppSession({
   campaign,
   initialSettings,
   renderer,
   audio,
-  keyboard,
-  mouse,
-  gyro,
-  touch,
+  input,
   mobile,
   ui: ({ getSettings, getMpState, callbacks }) => {
     gameUi = new GameUi(root, campaign, getSettings, getMpState, callbacks)
@@ -71,38 +54,36 @@ session = new AppSession({
       renderer,
       hud,
       audio,
-      keyboard,
-      mouse,
-      touch,
-      gyro,
+      input,
       getSettings,
       onPhaseChange,
       () => gameUi?.getMenuRenderState() ?? { slots: [], showStars: false }
     )
 })
 
-const activeSession = session
-
-gyro.onPermissionChange = () => activeSession.handleGyroPermissionChange()
-keyboard.onMenuKey = (code) => activeSession.handleMenuKey(code)
-keyboard.onPauseKey = () => activeSession.handlePauseKey()
-keyboard.onEscapeKey = () => activeSession.handleEscapeKey()
-keyboard.onConfirmKey = () => activeSession.handleConfirmKey()
-keyboard.onVoiceToggleKey = () => activeSession.handleVoiceToggleKey()
-mouse.onPointerLockChange = () => activeSession.handlePointerLockChange()
-mouse.onPointerUnlockDuringFlight = () => activeSession.handlePointerUnlockDuringFlight()
-renderer.onContextLostChange = (lost) => activeSession.handleContextLostChange(lost)
+input.bindCallbacks({
+  onMenuKey: (code) => session.handleMenuKey(code),
+  onPauseKey: () => session.handlePauseKey(),
+  onEscapeKey: () => session.handleEscapeKey(),
+  onConfirmKey: () => session.handleConfirmKey(),
+  onVoiceToggleKey: () => session.handleVoiceToggleKey(),
+  onPointerLockChange: () => session.handlePointerLockChange(),
+  onPointerUnlockDuringFlight: () => session.handlePointerUnlockDuringFlight(),
+  onGyroPermissionChange: () => session.handleGyroPermissionChange(),
+  onMicTap: () => session.toggleMultiplayerMic()
+})
+renderer.onContextLostChange = (lost) => session.handleContextLostChange(lost)
 
 document.addEventListener('visibilitychange', () => {
-  activeSession.handleVisibilityChange(document.hidden)
+  session.handleVisibilityChange(document.hidden)
 })
 
 window.addEventListener('pageshow', (e) => {
-  activeSession.handlePageShow(e.persisted)
+  session.handlePageShow(e.persisted)
 })
 
 window.addEventListener('pagehide', (e) => {
-  activeSession.handlePageHide(e.persisted)
+  session.handlePageHide(e.persisted)
 })
 
 window.addEventListener('resize', () => {
@@ -114,7 +95,7 @@ window.visualViewport?.addEventListener('resize', () => {
 
 // Unlock Web Audio PC-speaker synthesizer on user gestures (capture phase bypasses TouchControls stopPropagation)
 const unlockAudioOnGesture = (): void => {
-  activeSession.handleUserGesture()
+  session.handleUserGesture()
 }
 const gestureUnlockOpts: AddEventListenerOptions = { capture: true, passive: true }
 window.addEventListener('pointerdown', unlockAudioOnGesture, gestureUnlockOpts)
@@ -122,6 +103,5 @@ window.addEventListener('touchend', unlockAudioOnGesture, gestureUnlockOpts)
 window.addEventListener('click', unlockAudioOnGesture, gestureUnlockOpts)
 window.addEventListener('keydown', unlockAudioOnGesture, gestureUnlockOpts)
 
-keyboard.attach()
-mouse.attach(renderer.canvas)
-activeSession.start()
+input.attach(renderer.canvas)
+session.start()

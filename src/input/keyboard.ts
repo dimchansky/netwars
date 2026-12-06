@@ -40,11 +40,7 @@ export interface RemapResult {
  * Assign `code` as the sole binding of `target` and remove `code` from all other actions
  * so two actions can never share the same physical key.
  */
-export function remapKeyBinding(
-  current: KeyBindings,
-  target: KeyName,
-  code: string
-): RemapResult {
+export function remapKeyBinding(current: KeyBindings, target: KeyName, code: string): RemapResult {
   const bindings = cloneBindings(current)
   const clearedFrom: { action: KeyName; becameUnbound: boolean }[] = []
   for (const key of Object.keys(bindings) as KeyName[]) {
@@ -159,7 +155,7 @@ export class KeyboardInput {
   private bindings: KeyBindings
   private codeToAction = new Map<string, KeyName>()
   private voiceKeyCodes = new Set<string>(DEFAULT_VOICE_KEY_CODES)
-  private readonly held = new Set<KeyName>()
+  private readonly heldCodes = new Map<KeyName, Set<string>>()
   private readonly latched = new Set<KeyName>()
   private flightActive = false
 
@@ -214,6 +210,7 @@ export class KeyboardInput {
   setBindings(bindings: KeyBindings): void {
     this.bindings = cloneBindings(bindings)
     this.rebuildMap()
+    this.heldCodes.clear()
   }
 
   getBindings(): KeyBindings {
@@ -250,7 +247,14 @@ export class KeyboardInput {
       }
     }
 
-    if (e.code === 'F1' && !e.repeat && !this.flightActive && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (
+      e.code === 'F1' &&
+      !e.repeat &&
+      !this.flightActive &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey
+    ) {
       if (this.onMenuKey?.('F1')) {
         e.preventDefault()
         return
@@ -295,7 +299,12 @@ export class KeyboardInput {
           this.latched.add(action)
         }
       } else {
-        this.held.add(action)
+        let codes = this.heldCodes.get(action)
+        if (!codes) {
+          codes = new Set<string>()
+          this.heldCodes.set(action, codes)
+        }
+        codes.add(e.code)
         this.latched.add(action)
       }
     }
@@ -303,28 +312,36 @@ export class KeyboardInput {
 
   /** Directly process a keyup event. */
   onKeyUp(e: { code: string }): void {
-    const action = this.codeToAction.get(e.code)
-    if (!action) return
-    this.held.delete(action)
+    for (const [action, codes] of this.heldCodes.entries()) {
+      if (codes.delete(e.code) && codes.size === 0) {
+        this.heldCodes.delete(action)
+      }
+    }
   }
 
   /** Consume latched keys for one simulation step and build FrameKeyMap. */
   consumeFrameKeys(): FrameKeyMap {
     const map: FrameKeyMap = {}
-    const actions = new Set<KeyName>([...this.held, ...this.latched])
-    for (const action of actions) {
-      map[action] = this.held.has(action) ? 'held' : 'tapped'
+    for (const [action, codes] of this.heldCodes.entries()) {
+      if (codes.size > 0) {
+        map[action] = 'held'
+      }
+    }
+    for (const action of this.latched) {
+      if (!map[action]) {
+        map[action] = 'tapped'
+      }
     }
     this.latched.clear()
     return map
   }
 
   clearHeld(): void {
-    this.held.clear()
+    this.heldCodes.clear()
   }
 
   clearAll(): void {
-    this.held.clear()
+    this.heldCodes.clear()
     this.latched.clear()
   }
 
