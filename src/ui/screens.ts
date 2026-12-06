@@ -91,15 +91,21 @@ const SETTINGS_TABS: readonly { id: SettingsTab; label: string }[] = [
   { id: 'network', label: 'Network' }
 ]
 
+export interface MultiplayerDraftPatch {
+  draftRoom?: string
+  draftPassword?: string
+  draftPrivateTopic?: boolean
+}
+
 export interface MultiplayerUiState {
-  view: 'lobby' | 'name_entry' | 'flight' | 'flight_menu'
-  snapshot: RoomUiSnapshot | null
-  connecting: boolean
-  error: string | null
-  inviteUrl: string
-  draftRoom: string
-  draftPassword: string
-  draftPrivateTopic: boolean
+  readonly view: 'lobby' | 'name_entry' | 'flight' | 'flight_menu'
+  readonly snapshot: RoomUiSnapshot | null
+  readonly connecting: boolean
+  readonly error: string | null
+  readonly inviteUrl: string
+  readonly draftRoom: string
+  readonly draftPassword: string
+  readonly draftPrivateTopic: boolean
 }
 
 export interface UiCallbacks {
@@ -117,6 +123,7 @@ export interface UiCallbacks {
   onSubmitHighScore(initials: string): void
   onUpdateSettings(next: UserSettings): void
   // Multiplayer lobby & flight callbacks
+  onMpDraftChange(patch: MultiplayerDraftPatch): void
   onMpJoinRoom(room: string, password: string, privateTopic: boolean): void
   onMpLeaveRoom(): void
   onMpSetPlayerName(name: string): void
@@ -1311,15 +1318,20 @@ export class GameUi {
       nameRow.appendChild(nameInput)
       form.appendChild(nameRow)
 
+      let draftRoomVal = mp.draftRoom
+      let draftPasswordVal = mp.draftPassword
+      let draftPrivateTopicVal = mp.draftPrivateTopic
+
       const roomRow = el('div', 'nw-field')
       roomRow.appendChild(el('span', '', 'Room Name'))
       const roomInput = document.createElement('input')
       roomInput.type = 'text'
       roomInput.maxLength = 64
-      roomInput.value = mp.draftRoom
+      roomInput.value = draftRoomVal
       roomInput.dataset.testid = 'mp-room-input'
       roomInput.addEventListener('input', () => {
-        mp.draftRoom = roomInput.value
+        draftRoomVal = roomInput.value
+        this.callbacks.onMpDraftChange({ draftRoom: draftRoomVal })
       })
       roomRow.appendChild(roomInput)
       form.appendChild(roomRow)
@@ -1332,10 +1344,11 @@ export class GameUi {
       passInput.autocomplete = 'off'
       passInput.maxLength = 64
       passInput.placeholder = 'Empty = unencrypted'
-      passInput.value = mp.draftPassword
+      passInput.value = draftPasswordVal
       passInput.dataset.testid = 'mp-password-input'
       passInput.addEventListener('input', () => {
-        mp.draftPassword = passInput.value
+        draftPasswordVal = passInput.value
+        this.callbacks.onMpDraftChange({ draftPassword: draftPasswordVal })
       })
       const togglePassBtn = el('button', 'nw-btn nw-btn-sm nw-pass-toggle', 'Show') as HTMLButtonElement
       togglePassBtn.type = 'button'
@@ -1366,8 +1379,8 @@ export class GameUi {
 
       const syncPrivateTopicBtn = (): void => {
         const cryptoOk = canUseWebCrypto()
-        const hasPass = mp.draftPassword.trim().length > 0
-        const effectiveOn = cryptoOk && hasPass && mp.draftPrivateTopic
+        const hasPass = draftPasswordVal.trim().length > 0
+        const effectiveOn = cryptoOk && hasPass && draftPrivateTopicVal
         privateBtn.disabled = mp.connecting || !cryptoOk || !hasPass
         privateBtn.classList.toggle('nw-btn-hi', effectiveOn)
         privateBtn.setAttribute('aria-pressed', effectiveOn ? 'true' : 'false')
@@ -1386,7 +1399,8 @@ export class GameUi {
       })
       privateBtn.addEventListener('click', () => {
         if (privateBtn.disabled) return
-        mp.draftPrivateTopic = !mp.draftPrivateTopic
+        draftPrivateTopicVal = !draftPrivateTopicVal
+        this.callbacks.onMpDraftChange({ draftPrivateTopic: draftPrivateTopicVal })
         syncPrivateTopicBtn()
       })
       privateRow.appendChild(privateBtn)
@@ -1441,9 +1455,14 @@ export class GameUi {
       randomBtn.addEventListener('click', () => {
         const nextRoom = generateRoomName()
         const nextPass = canUseWebCrypto() ? generateRoomPassword() : ''
-        mp.draftRoom = nextRoom
-        mp.draftPassword = nextPass
-        mp.draftPrivateTopic = false
+        draftRoomVal = nextRoom
+        draftPasswordVal = nextPass
+        draftPrivateTopicVal = false
+        this.callbacks.onMpDraftChange({
+          draftRoom: nextRoom,
+          draftPassword: nextPass,
+          draftPrivateTopic: false
+        })
         roomInput.value = nextRoom
         passInput.value = nextPass
         syncPrivateTopicBtn()
@@ -1462,11 +1481,11 @@ export class GameUi {
         e.preventDefault()
         if (mp.connecting) return
         persistConnectSettings()
-        const cleanPass = mp.draftPassword.trim()
+        const cleanPass = draftPasswordVal.trim()
         const effectivePrivateTopic = Boolean(
-          canUseWebCrypto() && cleanPass.length > 0 && mp.draftPrivateTopic
+          canUseWebCrypto() && cleanPass.length > 0 && draftPrivateTopicVal
         )
-        this.callbacks.onMpJoinRoom(mp.draftRoom.trim(), cleanPass, effectivePrivateTopic)
+        this.callbacks.onMpJoinRoom(draftRoomVal.trim(), cleanPass, effectivePrivateTopic)
       })
 
       screen.appendChild(form)

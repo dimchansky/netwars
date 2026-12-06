@@ -18,6 +18,7 @@ import type { KeyboardInput } from '../input/keyboard'
 import type { MouseInput } from '../input/mouse'
 import { mergeFrameKeys, TOUCH_PARK_X, TOUCH_PARK_Y, type TouchControls } from '../input/touch'
 import type { NetWarsRoom } from '../net/room'
+import type { RoomVoiceController } from '../net/room-voice'
 import type { GameRenderer, MenuModelSlot } from '../render/renderer'
 import type { CampaignPhase, SinglePlayerCampaign } from './campaign'
 import type { UserSettings } from './settings'
@@ -48,13 +49,27 @@ const DISABLED_STEER: MouseSteeringInput = {
   mouseY: TOUCH_PARK_Y
 }
 
+export type LoopRoom = Pick<
+  NetWarsRoom,
+  | 'invite'
+  | 'advancePeerInterpolation'
+  | 'syncWorld'
+  | 'drainIncomingEvents'
+  | 'sendOutgoingEvents'
+  | 'broadcastState'
+  | 'samplePeerRenderStates'
+  | 'getSlotRttMs'
+> & {
+  readonly voice: Pick<RoomVoiceController, 'getView' | 'getExtraSpeakers'>
+}
+
 export interface MultiplayerLoopSession {
-  room: NetWarsRoom
+  room: LoopRoom
   world: MultiplayerWorldState
   rng: Rng
   prevWorld: MultiplayerWorldState | null
   lastFlash: FlashKind
-  menuOpen: boolean
+  readonly menuOpen: boolean
 }
 
 const EMPTY_SPEAKERS: readonly string[] = Object.freeze([])
