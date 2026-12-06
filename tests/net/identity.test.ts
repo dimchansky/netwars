@@ -1,11 +1,11 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createIdentityStore, type IdentityStorage } from '@dimchansky/meshpost/identity'
 import {
   formatShortUserId,
-  getCachedPilotIdentity,
   loadOrCreatePilotIdentity,
   PILOT_IDENTITY_STORAGE_KEY,
-  regeneratePilotIdentity,
-  resetIdentityCacheForTests
+  pilotIdentityStore,
+  regeneratePilotIdentity
 } from '../../src/net/identity'
 import {
   clearReloadState,
@@ -15,7 +15,7 @@ import {
   saveReloadState
 } from '../../src/net/reclaim'
 
-function makeMemoryStorage(): Storage {
+function makeMemoryStorage(): Storage & IdentityStorage {
   const map = new Map<string, string>()
   return {
     get length() {
@@ -40,26 +40,34 @@ function makeMemoryStorage(): Storage {
 }
 
 describe('net/identity & net/reclaim', () => {
+  const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
+
   beforeEach(() => {
-    resetIdentityCacheForTests()
+    pilotIdentityStore.clear()
   })
 
-  it('persists, reloads, cryptographically verifies, and recovers from tampered storage', async () => {
-    const storage = makeMemoryStorage()
+  afterEach(() => {
+    if (originalCrypto) {
+      Object.defineProperty(globalThis, 'crypto', originalCrypto)
+    }
+  })
 
-    const first = await loadOrCreatePilotIdentity(storage)
-    expect(first).not.toBeNull()
-    expect(first!.userId).toMatch(/^[A-Za-z0-9_-]{22}$/)
-    expect(getCachedPilotIdentity()?.userId).toBe(first!.userId)
-    expect(formatShortUserId(first!.userId)).toBe(
-      `${first!.userId.slice(0, 8)}…${first!.userId.slice(-4)}`
+  it('persists, reloads, cryptographically verifies, and recovers from tampered storage via createIdentityStore', async () => {
+    const storage = makeMemoryStorage()
+    const store1 = createIdentityStore({ key: PILOT_IDENTITY_STORAGE_KEY, storage })
+
+    const first = await store1.load()
+    expect(first.userId).toMatch(/^[A-Za-z0-9_-]{22}$/)
+    expect(store1.current?.userId).toBe(first.userId)
+    expect(formatShortUserId(first.userId)).toBe(
+      `${first.userId.slice(0, 8)}…${first.userId.slice(-4)}`
     )
 
     // Reloading from intact storage returns the exact same ECDSA P-256 identity
-    resetIdentityCacheForTests()
-    const reloaded = await loadOrCreatePilotIdentity(storage)
-    expect(reloaded?.userId).toBe(first!.userId)
-    expect(reloaded?.publicKey).toBe(first!.publicKey)
+    const store2 = createIdentityStore({ key: PILOT_IDENTITY_STORAGE_KEY, storage })
+    const reloaded = await store2.load()
+    expect(reloaded.userId).toBe(first.userId)
+    expect(reloaded.publicKey).toBe(first.publicKey)
 
     // Tamper private scalar `d` so cryptographic `(x, y)` vs `d` self-verification fails
     const raw = JSON.parse(storage.getItem(PILOT_IDENTITY_STORAGE_KEY)!) as Record<string, unknown>
@@ -67,35 +75,44 @@ describe('net/identity & net/reclaim', () => {
     raw.d = (badD.startsWith('A') ? 'B' : 'A') + badD.slice(1)
     storage.setItem(PILOT_IDENTITY_STORAGE_KEY, JSON.stringify(raw))
 
-    resetIdentityCacheForTests()
-    const recovered = await loadOrCreatePilotIdentity(storage)
-    expect(recovered).not.toBeNull()
-    expect(recovered!.userId).not.toBe(first!.userId)
+    const store3 = createIdentityStore({ key: PILOT_IDENTITY_STORAGE_KEY, storage })
+    const recovered = await store3.load()
+    expect(recovered.userId).not.toBe(first.userId)
 
     // Explicit rotation replaces persisted identity
-    const rotated = await regeneratePilotIdentity(storage)
-    expect(rotated).not.toBeNull()
-    expect(rotated!.userId).not.toBe(recovered!.userId)
-    expect(getCachedPilotIdentity()?.userId).toBe(rotated!.userId)
+    const rotated = await store3.rotate()
+    expect(rotated.userId).not.toBe(recovered.userId)
+    expect(store3.current?.userId).toBe(rotated.userId)
 
-    resetIdentityCacheForTests()
-    const afterRotateReload = await loadOrCreatePilotIdentity(storage)
-    expect(afterRotateReload?.userId).toBe(rotated!.userId)
+    const store4 = createIdentityStore({ key: PILOT_IDENTITY_STORAGE_KEY, storage })
+    const afterRotateReload = await store4.load()
+    expect(afterRotateReload.userId).toBe(rotated.userId)
   })
 
-  it('deduplicates concurrent default-storage loads and awaits in-flight regeneration in Node without localStorage', async () => {
+  it('deduplicates concurrent default-storage loads and supersedes load with rotate via pilotIdentityStore', async () => {
     const [a, b] = await Promise.all([loadOrCreatePilotIdentity(), loadOrCreatePilotIdentity()])
     expect(a).not.toBeNull()
     expect(a?.userId).toBe(b?.userId)
+    expect(pilotIdentityStore.current?.userId).toBe(a?.userId)
 
-    // Start fresh load + overlapping regeneration -> both resolve to the regenerated key
-    resetIdentityCacheForTests()
+    // Start fresh load + overlapping rotation -> store settles on rotated identity
+    pilotIdentityStore.clear()
+    expect(pilotIdentityStore.current).toBeNull()
     const loadPromise = loadOrCreatePilotIdentity()
     const regenPromise = regeneratePilotIdentity()
-    const [loadedId, regenId] = await Promise.all([loadPromise, regenPromise])
+    const [, regenId] = await Promise.all([loadPromise, regenPromise])
     expect(regenId).not.toBeNull()
-    expect(loadedId?.userId).toBe(regenId?.userId)
-    expect(getCachedPilotIdentity()?.userId).toBe(regenId?.userId)
+    expect(pilotIdentityStore.current?.userId).toBe(regenId?.userId)
+  })
+
+  it('degrades gracefully to null when crypto.subtle is unavailable (plain HTTP LAN)', async () => {
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      value: {}
+    })
+    expect(await loadOrCreatePilotIdentity()).toBeNull()
+    expect(await regeneratePilotIdentity()).toBeNull()
+    expect(pilotIdentityStore.current).toBeNull()
   })
 
   it('consumes F5 reload state at most once, enforces room/TTL/uint32 bounds, and clears cleanly', () => {

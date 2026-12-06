@@ -31,15 +31,23 @@ import {
 } from '../input/keyboard'
 import {
   formatShortUserId,
-  getCachedPilotIdentity
+  pilotIdentityStore
 } from '../net/identity'
 import {
   canUseWebCrypto,
   generateRoomName,
   generateRoomPassword
 } from '../net/invite'
-import type { MicStatus, VoiceSnapshot } from '@dimchansky/meshpost/voice'
+import type { SignalingState } from '@dimchansky/meshpost/signaling'
+import {
+  listAudioInputs,
+  onAudioInputsChange,
+  type AudioInputDevice,
+  type MicStatus,
+  type VoiceSnapshot
+} from '@dimchansky/meshpost/voice'
 import type { PeerInfo, RoomUiSnapshot } from '../net/room'
+import type { SignalingTransportStatus } from '../net/signaling'
 import type { MenuModelSlot } from '../render/renderer'
 
 /** Format KeyboardEvent.code strings into concise retro key labels (side-aware for Shift/Ctrl). */
@@ -190,6 +198,53 @@ function syncPeerClockBadge(clockEl: HTMLElement, clockOffsetMs: number | null):
   }
 }
 
+/** Filter synthetic browser default aliases so our dedicated System Default option is never duplicated. */
+export function filterAudioInputDevices(
+  devices: readonly AudioInputDevice[]
+): { deviceId: string; label: string }[] {
+  const inputs: { deviceId: string; label: string }[] = []
+  let idx = 0
+  for (const d of devices) {
+    if (d.deviceId === 'default' || d.deviceId === 'communications') continue
+    idx += 1
+    inputs.push({
+      deviceId: d.deviceId,
+      label: d.label || `Microphone ${idx}`
+    })
+  }
+  return inputs
+}
+
+const NETWORK_TRANSPORT_ORDER = ['ws', 'mqtt', 'nostr'] as const
+
+/** Format Lobby SIGNAL badge text and multi-line transport diagnostics tooltip (host-only, no query secrets). */
+export function formatSignalingBadge(
+  state: SignalingState,
+  transports: readonly SignalingTransportStatus[]
+): { text: string; title: string } {
+  const networkTransports = transports.filter((t) => t.transport !== 'tabs')
+  let text = `SIGNAL: ${state.toUpperCase()}`
+  if (state === 'online') {
+    if (networkTransports.length > 0) {
+      const onlineKinds = NETWORK_TRANSPORT_ORDER.filter((kind) =>
+        networkTransports.some((t) => t.transport === kind && t.state === 'online')
+      )
+      if (onlineKinds.length > 0) {
+        text = `SIGNAL: ONLINE (${onlineKinds.map((k) => k.toUpperCase()).join('·')})`
+      }
+    } else if (transports.some((t) => t.transport === 'tabs' && t.state === 'online')) {
+      text = 'SIGNAL: ONLINE (TABS)'
+    }
+  }
+  const title = transports
+    .map((t) => {
+      const label = t.host ? `${t.transport.toUpperCase()} (${t.host})` : t.transport.toUpperCase()
+      return t.reason ? `${label}: ${t.state} — ${t.reason}` : `${label}: ${t.state}`
+    })
+    .join('\n')
+  return { text, title }
+}
+
 export class GameUi {
   private readonly root: HTMLDivElement
   private readonly banner: HTMLDivElement
@@ -206,6 +261,7 @@ export class GameUi {
   private mpScoreValEls: HTMLElement[] = []
   private mpNameInputEl: HTMLInputElement | null = null
   private mpNameNoticeEl: HTMLDivElement | null = null
+  private mpSignalBadgeEl: HTMLSpanElement | null = null
   private mpNoticeEl: HTMLDivElement | null = null
   private mpMicBtnEl: HTMLButtonElement | null = null
   private mpMicBtnUpper = false
@@ -246,9 +302,8 @@ export class GameUi {
   private remapNotice: string | null = null
   private pointerLockBanner = false
   private contextLostBanner = false
-  private readonly handleRemapKey: (e: KeyboardEvent) => void
-  private readonly handleDragEnd: () => void
-  private readonly handleDeviceChange: () => void
+  private readonly uiAbort = new AbortController()
+  private audioDeviceEpoch = 0
 
   constructor(
     container: HTMLElement,
@@ -266,7 +321,8 @@ export class GameUi {
     this.banner.style.display = 'none'
     container.appendChild(this.banner)
 
-    this.handleRemapKey = (e: KeyboardEvent) => {
+    const { signal } = this.uiAbort
+    const handleRemapKey = (e: KeyboardEvent) => {
       if (!this.listeningKey) return
       e.preventDefault()
       e.stopPropagation()
@@ -303,9 +359,9 @@ export class GameUi {
       this.callbacks.onUpdateSettings(settings)
       this.render()
     }
-    window.addEventListener('keydown', this.handleRemapKey, true)
+    window.addEventListener('keydown', handleRemapKey, { capture: true, signal })
 
-    this.handleDragEnd = () => {
+    const handleDragEnd = () => {
       if (this.draggingRangeEl === null) return
       this.draggingRangeEl = null
       if (this.pendingRenderAfterDrag) {
@@ -313,16 +369,18 @@ export class GameUi {
         this.render()
       }
     }
-    window.addEventListener('pointerup', this.handleDragEnd)
-    window.addEventListener('pointercancel', this.handleDragEnd)
-    window.addEventListener('blur', this.handleDragEnd)
+    window.addEventListener('pointerup', handleDragEnd, { signal })
+    window.addEventListener('pointercancel', handleDragEnd, { signal })
+    window.addEventListener('blur', handleDragEnd, { signal })
 
-    this.handleDeviceChange = () => {
-      void this.refreshAudioInputDevices()
-    }
-    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
-      navigator.mediaDevices.addEventListener('devicechange', this.handleDeviceChange)
-    }
+    onAudioInputsChange(
+      (devices) => {
+        if (signal.aborted) return
+        this.audioDeviceEpoch += 1
+        this.applyAudioInputDevices(devices)
+      },
+      { immediate: true, signal }
+    )
   }
 
   get isDraggingRange(): boolean {
@@ -337,39 +395,34 @@ export class GameUi {
     this.render()
   }
 
-  async refreshAudioInputDevices(): Promise<void> {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return
-    try {
-      const devices = await navigator.mediaDevices.enumerateDevices()
-      const seen = new Set<string>()
-      const inputs: { deviceId: string; label: string }[] = []
-      let idx = 0
-      for (const d of devices) {
-        if (d.kind !== 'audioinput' || !d.deviceId || seen.has(d.deviceId)) continue
-        seen.add(d.deviceId)
-        idx += 1
-        inputs.push({
-          deviceId: d.deviceId,
-          label: d.label.trim() || `Microphone ${idx}`
-        })
-      }
-      this.audioInputDevices = inputs
-      const selectedId = this.getSettings().voiceDeviceId
-      if (this.mpSettingsMicSelectEl?.isConnected) {
-        this.populateMicSelect(this.mpSettingsMicSelectEl, selectedId)
-      }
-      if (this.mpFlightMicSelectEl?.isConnected) {
-        this.populateMicSelect(this.mpFlightMicSelectEl, selectedId)
-      }
-      this.syncFlightMicVisibility(this.getMpState()?.snapshot ?? null)
-    } catch {
-      // Ignore enumerateDevices restrictions in headless or locked-down contexts.
+  private applyAudioInputDevices(devices: readonly AudioInputDevice[]): void {
+    this.audioInputDevices = filterAudioInputDevices(devices)
+    this.syncMicSelectValue(this.getSettings().voiceDeviceId)
+    this.syncFlightMicVisibility(this.getMpState()?.snapshot ?? null)
+  }
+
+  syncMicSelectValue(deviceId: string): void {
+    if (this.mpSettingsMicSelectEl?.isConnected) {
+      this.populateMicSelect(this.mpSettingsMicSelectEl, deviceId)
     }
+    if (this.mpFlightMicSelectEl?.isConnected) {
+      this.populateMicSelect(this.mpFlightMicSelectEl, deviceId)
+    }
+  }
+
+  async refreshAudioInputDevices(): Promise<void> {
+    const myEpoch = ++this.audioDeviceEpoch
+    const devices = await listAudioInputs()
+    if (this.uiAbort.signal.aborted || myEpoch !== this.audioDeviceEpoch) return
+    this.applyAudioInputDevices(devices)
   }
 
   private populateMicSelect(sel: HTMLSelectElement, selectedId: string): void {
     if (document.activeElement === sel) {
       this.deferredSelectRefresh.add(sel)
+      if (Array.from(sel.options).some((opt) => opt.value === selectedId)) {
+        sel.value = selectedId
+      }
       return
     }
     this.deferredSelectRefresh.delete(sel)
@@ -550,7 +603,6 @@ export class GameUi {
     return [
       snap.roomName,
       snap.signalingMode,
-      snap.signalingState,
       snap.encrypted ? '1' : '0',
       snap.privateTopic ? '1' : '0',
       snap.turnStatus,
@@ -566,8 +618,8 @@ export class GameUi {
   }
 
   /**
-   * Patch Lobby peer metrics (role, route/RTT, clock-skew badge) and voice UI in-place
-   * when structural Lobby state has not changed, preventing 1 Hz DOM churn and preserving
+   * Patch Lobby signal badge, peer metrics (role, route/RTT, clock-skew badge), and voice UI
+   * in-place when structural Lobby state has not changed, preventing 1 Hz DOM churn and preserving
    * active interactions such as clicking a peer's Ping button.
    */
   updateMpPeersUi(snap: RoomUiSnapshot): boolean {
@@ -577,6 +629,12 @@ export class GameUi {
     }
     if (this.computeMpLobbyStructureKey(mp, snap) !== this.mpLobbyStructureKey) {
       return false
+    }
+    if (this.mpSignalBadgeEl) {
+      const badge = formatSignalingBadge(snap.signalingState, snap.signalingTransports)
+      this.mpSignalBadgeEl.className = `nw-badge ${snap.signalingState === 'online' ? 'nw-badge-ok' : 'nw-badge-warn'}`
+      this.mpSignalBadgeEl.textContent = badge.text
+      this.mpSignalBadgeEl.title = badge.title
     }
     for (const p of snap.peers) {
       const card = this.mpPeerCardEls.get(p.peerId)
@@ -653,7 +711,7 @@ export class GameUi {
         controls.muteBtn.classList.toggle('nw-btn-hi', isMuted)
         controls.muteBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false')
         if (controls.volInput !== this.draggingRangeEl) {
-          const vol = snap.peerVolumes[peerId] ?? 1
+          const vol = v.peerVolumes[peerId] ?? 1
           controls.volInput.value = String(vol)
         }
       }
@@ -862,6 +920,7 @@ export class GameUi {
     this.mpScoreValEls = []
     this.mpNameInputEl = null
     this.mpNameNoticeEl = null
+    this.mpSignalBadgeEl = null
     this.mpNoticeEl = null
     this.mpMicBtnEl = null
     this.mpMicBtnUpper = false
@@ -960,13 +1019,7 @@ export class GameUi {
   }
 
   dispose(): void {
-    window.removeEventListener('keydown', this.handleRemapKey, true)
-    window.removeEventListener('pointerup', this.handleDragEnd)
-    window.removeEventListener('pointercancel', this.handleDragEnd)
-    window.removeEventListener('blur', this.handleDragEnd)
-    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.removeEventListener) {
-      navigator.mediaDevices.removeEventListener('devicechange', this.handleDeviceChange)
-    }
+    this.uiAbort.abort()
     this.root.remove()
     this.banner.remove()
   }
@@ -1465,13 +1518,16 @@ export class GameUi {
     statusWrap.appendChild(el('h2', 'nw-retro-heading nw-mp-lobby-heading', 'MULTIPLAYER LOBBY'))
     const badges = el('div', 'nw-badges nw-badges-center')
     badges.appendChild(el('span', 'nw-badge', `ROOM: ${snap.roomName}`))
-    badges.appendChild(
-      el(
-        'span',
-        `nw-badge ${snap.signalingState === 'online' ? 'nw-badge-ok' : 'nw-badge-warn'}`,
-        `SIGNAL: ${snap.signalingState.toUpperCase()}`
-      )
+    const signalInfo = formatSignalingBadge(snap.signalingState, snap.signalingTransports)
+    const signalBadge = el(
+      'span',
+      `nw-badge ${snap.signalingState === 'online' ? 'nw-badge-ok' : 'nw-badge-warn'}`,
+      signalInfo.text
     )
+    signalBadge.dataset.testid = 'mp-signal-badge'
+    signalBadge.title = signalInfo.title
+    this.mpSignalBadgeEl = signalBadge
+    badges.appendChild(signalBadge)
     const encBadgeText =
       snap.signalingMode === 'tab'
         ? 'LOCAL TABS'
@@ -1687,7 +1743,7 @@ export class GameUi {
           volInput.min = '0'
           volInput.max = '1'
           volInput.step = '0.05'
-          volInput.value = String(snap.peerVolumes[p.peerId] ?? 1)
+          volInput.value = String(snap.voice.peerVolumes[p.peerId] ?? 1)
           volInput.setAttribute('aria-label', `Volume for ${p.name}`)
           volInput.dataset.testid = `mp-vol-${p.peerId}`
           this.bindRangeDrag(volInput)
@@ -1985,7 +2041,7 @@ export class GameUi {
         volInput.min = '0'
         volInput.max = '1'
         volInput.step = '0.05'
-        volInput.value = String(snap.peerVolumes[p.peerId] ?? 1)
+        volInput.value = String(snap.voice.peerVolumes[p.peerId] ?? 1)
         volInput.setAttribute('aria-label', `Volume for ${p.name}`)
         volInput.dataset.testid = `mp-flight-vol-${p.peerId}`
         this.bindRangeDrag(volInput)
@@ -2004,7 +2060,6 @@ export class GameUi {
     }
 
     this.root.appendChild(card)
-    void this.refreshAudioInputDevices()
   }
 
   private renderLevelIntro(): void {
@@ -2636,7 +2691,7 @@ export class GameUi {
       }
     } else if (this.settingsTab === 'network') {
       const cryptoOk = canUseWebCrypto()
-      const cachedId = getCachedPilotIdentity()
+      const cachedId = pilotIdentityStore.current
       const idRow = el('div', 'nw-field')
       idRow.appendChild(el('span', '', 'Pilot ID'))
       const idWrap = el('div', 'nw-pilot-id-row')

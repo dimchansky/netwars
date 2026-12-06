@@ -1,16 +1,19 @@
 /**
- * Resilient multi-transport signaling resolver built on @dimchansky/meshpost/public.
- *
- * Combines:
- * - Same-browser instant local tab discovery (`withLocalTabs`)
- * - Opportunistic Cloudflare Durable Object WebSocket fast-path on `https://dimchansky.github.io`
- *   (`wss://meshpost-ws-relay.dimchansky.workers.dev/ws`, omitted on other origins to avoid 403)
- * - Optional user-configured custom WebSocket relay (`Settings -> Network` or `#c=` `ws`)
- * - Public MQTT + port-443 Nostr (`kind: 25050` ephemeral events) relays for firewall traversal
+ * Resilient multi-transport signaling resolver and transport diagnostics tracker
+ * built on @dimchansky/meshpost/public and @dimchansky/meshpost/signaling.
  */
 
-import { publicSignaling } from '@dimchansky/meshpost/public'
-import type { Signaling, WebSocketConstructor } from '@dimchansky/meshpost/signaling'
+import {
+  publicSignaling,
+  type PublicTransportEvent,
+  type PublicTransportKind
+} from '@dimchansky/meshpost/public'
+import {
+  observeSignaling,
+  type Signaling,
+  type SignalingState,
+  type WebSocketConstructor
+} from '@dimchansky/meshpost/signaling'
 import { tabSignaling } from '@dimchansky/meshpost/tabs'
 import {
   HOSTED_ORIGIN,
@@ -20,6 +23,50 @@ import {
 } from './invite'
 
 export { HOSTED_ORIGIN, HOSTED_WS_RELAYS, validateWsRelayUrl }
+export type { PublicTransportEvent }
+
+export interface SignalingTransportStatus {
+  readonly transport: PublicTransportKind
+  readonly host?: string
+  readonly state: SignalingState
+  readonly reason?: string
+}
+
+export interface SignalingTransportTracker {
+  record(ev: PublicTransportEvent): void
+  list(): SignalingTransportStatus[]
+  clear(): void
+}
+
+/** Track per-transport health keyed by transport(+url), stripping URL query secrets to host-only. */
+export function createTransportTracker(): SignalingTransportTracker {
+  const entries = new Map<string, SignalingTransportStatus>()
+  return {
+    record(ev) {
+      const key = ev.url ? `${ev.transport}:${ev.url}` : ev.transport
+      let host: string | undefined
+      if (ev.url) {
+        try {
+          host = new URL(ev.url).host
+        } catch {
+          host = undefined
+        }
+      }
+      entries.set(key, {
+        transport: ev.transport,
+        ...(host ? { host } : {}),
+        state: ev.state,
+        ...(ev.reason ? { reason: ev.reason } : {})
+      })
+    },
+    list() {
+      return Array.from(entries.values())
+    },
+    clear() {
+      entries.clear()
+    }
+  }
+}
 
 export interface ResolveSignalingInput {
   mode: SignalingMode
@@ -28,6 +75,7 @@ export interface ResolveSignalingInput {
   privateTopic?: boolean
   WebSocket?: WebSocketConstructor
   injectedSignaling?: Signaling
+  onTransportChange?: (event: PublicTransportEvent) => void
 }
 
 export interface ResolvedSignaling {
@@ -40,7 +88,16 @@ export function resolveNetWarsSignaling(input: ResolveSignalingInput): ResolvedS
     return { signaling: input.injectedSignaling, warning: null }
   }
   if (input.mode === 'tab') {
-    return { signaling: tabSignaling(), warning: null }
+    const adapter = input.onTransportChange
+      ? observeSignaling(tabSignaling(), (state, reason) => {
+          input.onTransportChange?.({
+            transport: 'tabs',
+            state,
+            ...(reason ? { reason } : {})
+          })
+        })
+      : tabSignaling()
+    return { signaling: adapter, warning: null }
   }
 
   let warning: string | null = null
@@ -64,7 +121,8 @@ export function resolveNetWarsSignaling(input: ResolveSignalingInput): ResolvedS
       wsUrls,
       localTabs: true,
       ...(input.privateTopic ? { privateTopic: true } : {}),
-      ...(input.WebSocket ? { WebSocket: input.WebSocket } : {})
+      ...(input.WebSocket ? { WebSocket: input.WebSocket } : {}),
+      ...(input.onTransportChange ? { onTransportChange: input.onTransportChange } : {})
     }),
     warning
   }

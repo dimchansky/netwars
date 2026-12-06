@@ -15,6 +15,7 @@
 
 import { createCodecChannel, jsonCodec, type CodecChannel } from '@dimchansky/meshpost/channel'
 import type { PeerIdentity } from '@dimchansky/meshpost/identity'
+import type { PublicTransportEvent } from '@dimchansky/meshpost/public'
 import {
   joinRoom,
   type PeerRoute,
@@ -29,14 +30,13 @@ import type {
   SignalingState,
   WebSocketConstructor
 } from '@dimchansky/meshpost/signaling'
-import { createPeerState, type PeerState } from '@dimchansky/meshpost/state'
-import { fetchTurnCredentials } from '@dimchansky/meshpost/turn'
 import {
-  createVoice,
-  type MicStatus,
-  type Voice,
-  type VoiceSnapshot
-} from '@dimchansky/meshpost/voice'
+  createPeerState,
+  type PeerState,
+  type PeerStateChangeReason
+} from '@dimchansky/meshpost/state'
+import { fetchTurnCredentials } from '@dimchansky/meshpost/turn'
+import type { MicStatus, VoiceSnapshot } from '@dimchansky/meshpost/voice'
 import { SINGLE_PLAYER_HZ } from '../core/constants'
 import {
   applyRemotePeerSnapshot,
@@ -47,7 +47,7 @@ import {
   type OutgoingSatEvent
 } from '../core/multiplayer'
 import { PeerInterpolationManager, type SampledPeerState } from './jitter'
-import { getCachedPilotIdentity, loadOrCreatePilotIdentity } from './identity'
+import { loadOrCreatePilotIdentity, pilotIdentityStore } from './identity'
 import {
   canUseWebCrypto,
   type InviteParams,
@@ -55,8 +55,12 @@ import {
   type SignalingMode
 } from './invite'
 import { consumeReloadState, saveReloadState, type SavedReloadState } from './reclaim'
-import { resolveNetWarsSignaling } from './signaling'
-import { loadPeerVoicePref, savePeerVoicePref } from './voice-prefs'
+import { RoomVoiceController } from './room-voice'
+import {
+  createTransportTracker,
+  resolveNetWarsSignaling,
+  type SignalingTransportStatus
+} from './signaling'
 import {
   isPilotPresence,
   isPingReq,
@@ -94,12 +98,15 @@ export interface PeerInfo {
   sendDivider: number
 }
 
+export type { SignalingTransportStatus }
+
 export interface RoomUiSnapshot {
   roomName: string
   selfPeerId: string
   selfUserId: string | null
   signalingMode: SignalingMode
   signalingState: SignalingState
+  signalingTransports: readonly SignalingTransportStatus[]
   encrypted: boolean
   privateTopic: boolean
   turnStatus: 'off' | 'loading' | 'active' | 'fallback'
@@ -114,7 +121,6 @@ export interface RoomUiSnapshot {
   peers: PeerInfo[]
   notice: string | null
   voice: VoiceSnapshot
-  peerVolumes: Record<string, number>
 }
 
 const DISCOVERY_WINDOW_MS = 350
@@ -125,11 +131,6 @@ const STATS_POLL_MS = 1000
 const LIVENESS_TIMEOUT_MS = 4000
 const BUFFER_HIGH_BYTES = 8192
 const BUFFER_LOW_BYTES = 2048
-
-function clampVoiceVolume(v: number | undefined): number {
-  if (typeof v !== 'number' || !Number.isFinite(v)) return 1
-  return Math.max(0, Math.min(1, v))
-}
 
 export interface RoomRuntimeDeps {
   RTCPeerConnection?: RTCPeerConnectionConstructor
@@ -175,12 +176,10 @@ export class NetWarsRoom {
   private readonly busyUnreliable = new Set<string>()
   private readonly pingInFlight = new Map<string, Promise<number | null>>()
   private readonly lastPingRttAt = new Map<string, number>()
+  private readonly transportTracker = createTransportTracker()
   private readonly interp = new PeerInterpolationManager(1000 / SINGLE_PLAYER_HZ)
   private sessionAbort: AbortController | null = null
-  private voice: Voice | null = null
-  private voiceVolume: number
-  private voiceDeafened: boolean
-  private voiceDeviceId: string | null
+  private readonly voiceCtrl: RoomVoiceController
 
   private selfName: string
   private selfRole: PeerRole = 'lobby'
@@ -213,7 +212,7 @@ export class NetWarsRoom {
 
   onUpdate: (() => void) | null = null
   onVoiceUpdate: (() => void) | null = null
-  onVoiceDeviceReset: (() => void) | null = null
+  onVoiceDeviceSync: ((deviceId: string | null) => void) | null = null
   onSlotEvicted: ((reason: string) => void) | null = null
   onSlotReclaimed: ((slot: number) => void) | null = null
 
@@ -225,105 +224,48 @@ export class NetWarsRoom {
   ) {
     this.invite = { ...invite }
     this.selfName = playerName.trim().slice(0, 16) || 'Pilot'
-    this.voiceVolume = clampVoiceVolume(voiceOpts?.volume)
-    this.voiceDeafened = Boolean(voiceOpts?.deafened)
-    this.voiceDeviceId = voiceOpts?.deviceId?.trim() || null
+    this.voiceCtrl = new RoomVoiceController({
+      ...voiceOpts,
+      prefsStorage: this.deps?.voicePrefsStorage
+    })
+    this.voiceCtrl.onUpdate = () => {
+      if (!this.left) this.onVoiceUpdate?.()
+    }
+    this.voiceCtrl.onDeviceSync = (deviceId) => {
+      if (!this.left) this.onVoiceDeviceSync?.(deviceId)
+    }
     this.pendingReload =
       this.deps && 'reloadState' in this.deps
         ? (this.deps.reloadState ?? null)
         : consumeReloadState(this.invite.room)
   }
 
-  async toggleMic(): Promise<MicStatus> {
-    if (!this.voice) return 'off'
-    const prevDevice = this.voiceDeviceId
-    const status = await this.voice.toggleMic()
-    if (
-      !this.left &&
-      this.voice &&
-      status === 'error' &&
-      prevDevice !== null &&
-      this.voiceDeviceId === prevDevice &&
-      this.voice.micError?.code === 'not-found'
-    ) {
-      this.voiceDeviceId = null
-      await this.voice.switchDevice(null)
-      const retryStatus = await this.voice.startMic()
-      if (!this.left && this.voiceDeviceId === null) {
-        this.onVoiceDeviceReset?.()
-      }
-      return retryStatus
-    }
-    return status
+  toggleMic(): Promise<MicStatus> {
+    return this.voiceCtrl.toggleMic()
   }
 
-  async switchMicDevice(deviceId: string | null): Promise<MicStatus> {
-    const normalized = deviceId && deviceId.trim().length > 0 ? deviceId.trim() : null
-    if (normalized === this.voiceDeviceId && this.voice?.micStatus !== 'error') {
-      return this.voice?.micStatus ?? 'off'
-    }
-    this.voiceDeviceId = normalized
-    if (!this.voice) return 'off'
-    const prevStatus = this.voice.micStatus
-    const status = await this.voice.switchDevice(normalized)
-    if (
-      !this.left &&
-      this.voice &&
-      normalized !== null &&
-      this.voiceDeviceId === normalized &&
-      (prevStatus === 'live' || prevStatus === 'muted' || prevStatus === 'requesting') &&
-      this.voice.micError?.code === 'not-found'
-    ) {
-      this.voiceDeviceId = null
-      let fallbackStatus = await this.voice.switchDevice(null)
-      if (status === 'error') {
-        fallbackStatus = await this.voice.startMic()
-      }
-      if (!this.left && this.voiceDeviceId === null) {
-        this.onVoiceDeviceReset?.()
-      }
-      return fallbackStatus
-    }
-    return status
+  switchMicDevice(deviceId: string | null): Promise<MicStatus> {
+    return this.voiceCtrl.switchMicDevice(deviceId)
   }
 
   stopMic(): void {
-    this.voice?.stopMic()
+    this.voiceCtrl.stopMic()
   }
 
   setPeerMuted(peerId: string, muted: boolean): void {
-    if (!this.voice || !peerId) return
-    this.voice.setPeerMuted(peerId, muted)
-    const peer = this.peers.get(peerId)
-    if (peer?.userId) {
-      savePeerVoicePref(
-        peer.userId,
-        { muted: this.isPeerMuted(peerId), volume: this.getPeerVolume(peerId) },
-        this.deps?.voicePrefsStorage
-      )
-    }
+    this.voiceCtrl.setPeerMuted(peerId, this.peers.get(peerId)?.userId ?? null, muted)
   }
 
   isPeerMuted(peerId: string): boolean {
-    return this.voice?.isPeerMuted(peerId) ?? false
+    return this.voiceCtrl.isPeerMuted(peerId)
   }
 
   setPeerVolume(peerId: string, volume: number): void {
-    if (!this.voice || !peerId) return
-    const clamped = clampVoiceVolume(volume)
-    this.voice.setPeerVolume(peerId, clamped)
-    const peer = this.peers.get(peerId)
-    if (peer?.userId) {
-      savePeerVoicePref(
-        peer.userId,
-        { muted: this.isPeerMuted(peerId), volume: this.getPeerVolume(peerId) },
-        this.deps?.voicePrefsStorage
-      )
-    }
+    this.voiceCtrl.setPeerVolume(peerId, this.peers.get(peerId)?.userId ?? null, volume)
   }
 
   getPeerVolume(peerId: string): number {
-    return this.voice?.getPeerVolume(peerId) ?? 1
+    return this.voiceCtrl.getPeerVolume(peerId)
   }
 
   saveReloadStateOnPageHide(): void {
@@ -346,30 +288,15 @@ export class NetWarsRoom {
   }
 
   unlockVoicePlayback(): void {
-    this.voice?.unlockAudio()
+    this.voiceCtrl.unlockPlayback()
   }
 
   setVoiceConfig(volume: number, deafened: boolean): void {
-    this.voiceVolume = clampVoiceVolume(volume)
-    this.voiceDeafened = Boolean(deafened)
-    this.voice?.setVolume(this.voiceVolume)
-    this.voice?.setDeafened(this.voiceDeafened)
+    this.voiceCtrl.setConfig(volume, deafened)
   }
 
   getVoiceSnapshot(): VoiceSnapshot {
-    if (this.voice) return this.voice.getSnapshot()
-    return {
-      micStatus: 'off',
-      micError: null,
-      deviceId: this.voiceDeviceId,
-      autoplayBlocked: false,
-      deafened: this.voiceDeafened,
-      volume: this.voiceVolume,
-      selfSpeaking: false,
-      remotePeers: [],
-      speakingPeers: [],
-      mutedPeers: []
-    }
+    return this.voiceCtrl.getSnapshot()
   }
 
   get selfPeerId(): string {
@@ -448,7 +375,8 @@ export class NetWarsRoom {
       customWsUrl: customWsRelayUrl ?? this.invite.wsUrl,
       privateTopic: this.privateTopic,
       WebSocket: this.deps?.WebSocket,
-      injectedSignaling: this.deps?.signaling
+      injectedSignaling: this.deps?.signaling,
+      onTransportChange: (ev) => this.handleTransportChange(ev)
     })
     if (warning && !this.notice) {
       this.notice = warning
@@ -470,15 +398,7 @@ export class NetWarsRoom {
     if (this.pendingReload) {
       this.slots.observeClock(this.pendingReload.clock)
     }
-    this.voice = createVoice(room, {
-      volume: this.voiceVolume,
-      deafened: this.voiceDeafened,
-      streamTag: 'voice',
-      strictStreamTag: true
-    })
-    if (this.voiceDeviceId) {
-      void this.voice.switchDevice(this.voiceDeviceId)
-    }
+    this.voiceCtrl.attach(room, sessionAbort.signal)
 
     const listen = { signal: sessionAbort.signal }
     room.onSignalingChange((state) => {
@@ -506,7 +426,10 @@ export class NetWarsRoom {
       coalesce: true,
       initial: this.buildSelfPresence()
     })
-    this.presence.onChange((peerId, next) => this.handlePresenceChange(peerId, next), listen)
+    this.presence.onChange(
+      (peerId, next, _prev, reason) => this.handlePresenceChange(peerId, next, reason),
+      listen
+    )
 
     this.stateCh = createCodecChannel(room, 'nw-state', stateCodec, { delivery: 'unreliable' })
     this.stateCh.onMessage((from, msg) => this.handleStateMessage(from, msg), listen)
@@ -529,10 +452,6 @@ export class NetWarsRoom {
         peer.silent = false
       }
       return { serverNow: Date.now() }
-    }, listen)
-
-    this.voice.onChange(() => {
-      if (!this.left) this.onVoiceUpdate?.()
     }, listen)
 
     this.discoveryReady = false
@@ -842,16 +761,13 @@ export class NetWarsRoom {
         }
       }
     }
-    const peerVolumes: Record<string, number> = {}
-    for (const peerId of this.peers.keys()) {
-      peerVolumes[peerId] = this.getPeerVolume(peerId)
-    }
     return {
       roomName: this.invite.room,
       selfPeerId: this.selfPeerId,
-      selfUserId: this.room?.userId ?? getCachedPilotIdentity()?.userId ?? null,
+      selfUserId: this.room ? this.room.userId : (pilotIdentityStore.current?.userId ?? null),
       signalingMode: this.invite.mode,
       signalingState: this.room?.signalingState ?? 'connecting',
+      signalingTransports: this.transportTracker.list(),
       encrypted: this.encrypted,
       privateTopic: this.privateTopic,
       turnStatus: this.turnStatus,
@@ -865,13 +781,13 @@ export class NetWarsRoom {
       slotScores,
       peers: Array.from(this.peers.values()),
       notice: this.notice,
-      voice: this.getVoiceSnapshot(),
-      peerVolumes
+      voice: this.getVoiceSnapshot()
     }
   }
 
   leave(): void {
     this.left = true
+    this.voiceCtrl.detach()
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer)
       this.pingTimer = null
@@ -884,15 +800,13 @@ export class NetWarsRoom {
     this.pendingReload = null
     this.sessionAbort?.abort()
     this.sessionAbort = null
-    this.pingRpc?.close()
+    this.room?.leave()
+    this.room = null
     this.pingRpc = null
     this.pingInFlight.clear()
     this.lastPingRttAt.clear()
-    this.presence?.close()
+    this.transportTracker.clear()
     this.presence = null
-    this.voice = null
-    this.room?.leave()
-    this.room = null
     this.stateCh = null
     this.combatCh = null
     this.peers.clear()
@@ -1016,13 +930,7 @@ export class NetWarsRoom {
       lastScore: 0,
       sendDivider: 1
     })
-    if (userId && this.voice) {
-      const savedPref = loadPeerVoicePref(userId, this.deps?.voicePrefsStorage)
-      if (savedPref) {
-        if (savedPref.muted) this.voice.setPeerMuted(peerId, true)
-        if (savedPref.volume !== 1) this.voice.setPeerVolume(peerId, savedPref.volume)
-      }
-    }
+    this.voiceCtrl.hydratePeer(peerId, userId)
     this.onUpdate?.()
   }
 
@@ -1051,9 +959,29 @@ export class NetWarsRoom {
     this.onUpdate?.()
   }
 
-  private handlePresenceChange(peerId: string, next: PilotPresence | undefined): void {
-    // Guard against PeerState's onPeerLeave removal callback resurrecting a departed peer.
-    if (this.left || !this.room?.peers.includes(peerId)) return
+  private handleTransportChange(ev: PublicTransportEvent): void {
+    if (this.left) return
+    this.transportTracker.record(ev)
+    if (this.room !== null) {
+      this.onUpdate?.()
+    }
+  }
+
+  private clearPeerSlotState(peer: PeerInfo, role: PeerRole = 'lobby', clearAway = false): void {
+    peer.role = role
+    peer.slot = -1
+    if (clearAway) peer.away = false
+    peer.lastClaimSeq = 0
+    peer.lastScore = 0
+    peer.lastStateStep = 0
+  }
+
+  private handlePresenceChange(
+    peerId: string,
+    next: PilotPresence | undefined,
+    reason: PeerStateChangeReason
+  ): void {
+    if (this.left || reason === 'leave') return
     const peer = this.peers.get(peerId)
     if (!peer) return
 
@@ -1065,12 +993,7 @@ export class NetWarsRoom {
       this.slots?.releasePeer(peerId)
       this.interp.removePeer(peerId)
       this.clearPeerSlotFromWorld(peerId, prevSlot)
-      peer.role = 'lobby'
-      peer.slot = -1
-      peer.away = false
-      peer.lastClaimSeq = 0
-      peer.lastScore = 0
-      peer.lastStateStep = 0
+      this.clearPeerSlotState(peer, 'lobby', true)
       this.onUpdate?.()
       return
     }
@@ -1085,11 +1008,7 @@ export class NetWarsRoom {
         next.v !== PROTO_VERSION
           ? `Protocol v${next.v} mismatch`
           : `Step rate ${next.hz}Hz ≠ ${this.stepRateHz}Hz`
-      peer.role = 'lobby'
-      peer.slot = -1
-      peer.lastClaimSeq = 0
-      peer.lastScore = 0
-      peer.lastStateStep = 0
+      this.clearPeerSlotState(peer, 'lobby', false)
       this.slots?.releasePeer(peerId)
       this.interp.removePeer(peerId)
       this.clearPeerSlotFromWorld(peerId, prevSlot)
@@ -1114,12 +1033,7 @@ export class NetWarsRoom {
         if (prevHolder && prevHolder.peerId !== peerId && prevHolder.peerId !== this.selfPeerId) {
           const evictedPeer = this.peers.get(prevHolder.peerId)
           if (evictedPeer) {
-            evictedPeer.role = 'lobby'
-            evictedPeer.slot = -1
-            evictedPeer.away = false
-            evictedPeer.lastClaimSeq = 0
-            evictedPeer.lastScore = 0
-            evictedPeer.lastStateStep = 0
+            this.clearPeerSlotState(evictedPeer, 'lobby', true)
           }
           this.interp.removePeer(prevHolder.peerId)
           this.clearPeerSlotFromWorld(prevHolder.peerId, next.slot)
@@ -1138,11 +1052,7 @@ export class NetWarsRoom {
         this.slots.updateHolderName(peerId, peer.name)
       } else {
         this.clearPeerSlotFromWorld(peerId, prevSlot)
-        peer.role = 'lobby'
-        peer.slot = -1
-        peer.lastClaimSeq = 0
-        peer.lastScore = 0
-        peer.lastStateStep = 0
+        this.clearPeerSlotState(peer, 'lobby', false)
         this.interp.removePeer(peerId)
       }
       if (res.selfEvicted) {
@@ -1150,11 +1060,7 @@ export class NetWarsRoom {
       }
     } else {
       this.clearPeerSlotFromWorld(peerId, prevSlot)
-      peer.role = next.role === 'spectator' ? 'spectator' : 'lobby'
-      peer.slot = -1
-      peer.lastClaimSeq = 0
-      peer.lastScore = 0
-      peer.lastStateStep = 0
+      this.clearPeerSlotState(peer, next.role === 'spectator' ? 'spectator' : 'lobby', false)
       this.interp.removePeer(peerId)
       this.slots?.observeClock(next.claimSeq)
       this.slots?.releasePeer(peerId)

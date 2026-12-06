@@ -13,9 +13,10 @@ test.describe('P2P Multiplayer via BroadcastChannel (tabSignaling)', () => {
     await pageA.goto(roomUrl)
     await pageB.goto(roomUrl)
 
-    // Both tabs should connect and see 1 peer in Connected Peers toggle + 4 3D ship slots
+    // Both tabs should connect and see 1 peer in Connected Peers toggle + 4 3D ship slots + TABS signal badge
     await expect(pageA.getByText(/Connected Peers \(1 \/ 31\)/)).toBeVisible({ timeout: 10_000 })
     await expect(pageB.getByText(/Connected Peers \(1 \/ 31\)/)).toBeVisible({ timeout: 10_000 })
+    await expect(pageA.getByTestId('mp-signal-badge')).toHaveText('SIGNAL: ONLINE (TABS)')
     await expect(pageA.locator('.nw-model-slot')).toHaveCount(4)
 
     // F1 opens retro green Help screen and Enter closes it

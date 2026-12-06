@@ -281,14 +281,13 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     }
   }
 
-  room.onVoiceDeviceReset = () => {
+  room.onVoiceDeviceSync = (deviceId) => {
     if (mpRoom !== room) return
-    if (settings.voiceDeviceId !== '') {
-      applySettings({ ...settings, voiceDeviceId: '' }, { skipMicSwitch: true })
-      if (ui.hasOpenModal || mpUi?.view === 'flight_menu') {
-        ui.requestRenderOrDefer()
-      }
+    const nextId = deviceId ?? ''
+    if (settings.voiceDeviceId !== nextId) {
+      applySettings({ ...settings, voiceDeviceId: nextId }, { skipMicSwitch: true })
     }
+    ui.syncMicSelectValue(nextId)
   }
 
   room.onSlotEvicted = () => {

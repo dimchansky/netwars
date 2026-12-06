@@ -20,7 +20,12 @@ import {
   validateWsRelayUrl
 } from '../../src/net/invite'
 import { formatRoomError } from '../../src/net/room'
-import { resolveNetWarsSignaling } from '../../src/net/signaling'
+import {
+  createTransportTracker,
+  resolveNetWarsSignaling,
+  type PublicTransportEvent
+} from '../../src/net/signaling'
+import { formatSignalingBadge } from '../../src/ui/screens'
 
 describe('net/invite URL fragment codec', () => {
   it('validates room names against meshpost pattern', () => {
@@ -201,7 +206,7 @@ describe('net/invite URL fragment codec', () => {
   })
 })
 
-describe('@dimchansky/meshpost 0.4.1 subpath & constructor DI integration', () => {
+describe('@dimchansky/meshpost 0.6.0 subpath, transport diagnostics & constructor DI integration', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
@@ -373,12 +378,15 @@ describe('@dimchansky/meshpost 0.4.1 subpath & constructor DI integration', () =
     } as unknown as WebSocketConstructor
 
     // 1. Hosted GitHub Pages origin includes wss://meshpost-ws-relay.dimchansky.workers.dev/ws
+    //    and reports per-transport health via onTransportChange
     const statesHosted: SignalingState[] = []
     const errorsHosted: SignalingErrorCode[] = []
+    const transportEvents: PublicTransportEvent[] = []
     const hosted = resolveNetWarsSignaling({
       mode: 'mqtt',
       currentOrigin: HOSTED_ORIGIN,
-      WebSocket: MockWebSocket
+      WebSocket: MockWebSocket,
+      onTransportChange: (ev) => transportEvents.push(ev)
     })
     expect(hosted.warning).toBeNull()
     const sessionHosted = hosted.signaling({
@@ -398,6 +406,9 @@ describe('@dimchansky/meshpost 0.4.1 subpath & constructor DI integration', () =
       expect(statesHosted).toContain('online')
       // Even though all MQTT brokers failed, pooled Nostr/WS prevented any false 'signaling-error'!
       expect(errorsHosted).toEqual([])
+      expect(transportEvents.some((e) => e.transport === 'ws' && e.state === 'online')).toBe(true)
+      expect(transportEvents.some((e) => e.transport === 'nostr' && e.state === 'online')).toBe(true)
+      expect(transportEvents.some((e) => e.transport === 'mqtt' && e.state === 'offline')).toBe(true)
     } finally {
       sessionHosted.close()
     }
@@ -493,11 +504,107 @@ describe('@dimchansky/meshpost 0.4.1 subpath & constructor DI integration', () =
     } finally {
       sessionStealth.close()
     }
+    // 5. tab mode wraps tabSignaling() with observeSignaling() so onTransportChange reports 'tabs'
+    const tabEvents: PublicTransportEvent[] = []
+    const tabResolved = resolveNetWarsSignaling({
+      mode: 'tab',
+      onTransportChange: (ev) => tabEvents.push(ev)
+    })
+    const sessionTab = tabResolved.signaling({
+      appId: 'netwars-206',
+      room: 'pool-tab',
+      self: '00000000-0000-4000-8000-000000000014',
+      status: () => {},
+      roster: () => {},
+      receive: () => {}
+    })
+    try {
+      for (let i = 0; i < 4; i++) await Promise.resolve()
+      expect(tabEvents.some((e) => e.transport === 'tabs' && e.state === 'online')).toBe(true)
+    } finally {
+      sessionTab.close()
+    }
+  })
+
+  it('formatSignalingBadge deduplicates multi-WS transports, hides tabs in internet mode, and includes host/reason in tooltip', () => {
+    const multi = formatSignalingBadge('online', [
+      {
+        transport: 'ws',
+        host: 'custom.example.com',
+        state: 'closed',
+        reason: 'WebSocket signaling handshake timed out'
+      },
+      { transport: 'ws', host: 'relay.example.dev', state: 'online' },
+      { transport: 'mqtt', state: 'offline' },
+      { transport: 'nostr', state: 'online' },
+      { transport: 'tabs', state: 'online' }
+    ])
+    expect(multi.text).toBe('SIGNAL: ONLINE (WS·NOSTR)')
+    expect(multi.title).toContain(
+      'WS (custom.example.com): closed — WebSocket signaling handshake timed out'
+    )
+    expect(multi.title).toContain('WS (relay.example.dev): online')
+    expect(multi.title).toContain('MQTT: offline')
+    expect(multi.title).toContain('NOSTR: online')
+    expect(multi.title).toContain('TABS: online')
+
+    // Tab-only mode shows (TABS)
+    expect(formatSignalingBadge('online', [{ transport: 'tabs', state: 'online' }])).toEqual({
+      text: 'SIGNAL: ONLINE (TABS)',
+      title: 'TABS: online'
+    })
+
+    // Offline internet room never contradicts badge with (TABS)
+    const offline = formatSignalingBadge('offline', [
+      { transport: 'mqtt', state: 'offline' },
+      { transport: 'tabs', state: 'online' }
+    ])
+    expect(offline.text).toBe('SIGNAL: OFFLINE')
+
+    // Empty transport list (DI/mock signaling) falls back cleanly
+    expect(formatSignalingBadge('online', [])).toEqual({
+      text: 'SIGNAL: ONLINE',
+      title: ''
+    })
+  })
+
+  it('createTransportTracker strips query secrets to host-only and tracks multiple WS relays independently', () => {
+    const tracker = createTransportTracker()
+    tracker.record({
+      transport: 'ws',
+      url: 'wss://relay-a.example.com/ws?token=super-secret-123',
+      state: 'online'
+    })
+    tracker.record({
+      transport: 'ws',
+      url: 'wss://relay-b.example.dev/ws?key=hidden-456',
+      state: 'closed',
+      reason: 'WebSocket signaling handshake timed out'
+    })
+    tracker.record({ transport: 'nostr', state: 'online' })
+
+    const items = tracker.list()
+    expect(items).toEqual([
+      { transport: 'ws', host: 'relay-a.example.com', state: 'online' },
+      {
+        transport: 'ws',
+        host: 'relay-b.example.dev',
+        state: 'closed',
+        reason: 'WebSocket signaling handshake timed out'
+      },
+      { transport: 'nostr', state: 'online' }
+    ])
+    const serialized = JSON.stringify(items)
+    expect(serialized).not.toContain('super-secret-123')
+    expect(serialized).not.toContain('hidden-456')
+
+    tracker.clear()
+    expect(tracker.list()).toEqual([])
   })
 })
 
 describe('net/room formatRoomError', () => {
-  it('formats all 7 Meshpost 0.4.1 RoomErrorCode variants into actionable notices', () => {
+  it('formats all 7 Meshpost 0.6.0 RoomErrorCode variants into actionable notices', () => {
     expect(
       formatRoomError({ code: 'decrypt-failed', message: 'bad tag', peerId: 'peer-1' })
     ).toMatch(/password/i)

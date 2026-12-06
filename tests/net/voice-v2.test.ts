@@ -12,7 +12,7 @@ import {
   savePeerVoicePref,
   VOICE_PREFS_STORAGE_KEY
 } from '../../src/net/voice-prefs'
-import { formatPeerVoiceBadge } from '../../src/ui/screens'
+import { filterAudioInputDevices, formatPeerVoiceBadge } from '../../src/ui/screens'
 import { createLoopbackNetwork } from '../helpers/rtc-loopback'
 
 const realSetTimeout = globalThis.setTimeout
@@ -125,13 +125,14 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     expect(store.getItem(VOICE_PREFS_STORAGE_KEY)).toBeNull()
   })
 
-  it('hot-swaps microphone via replaceTrack with zero SDP renegotiation and auto-recovers unplugged devices across toggleMic, live switch, and requesting switch', async () => {
+  it('hot-swaps microphone via replaceTrack with zero SDP renegotiation, uses 0.6.0 fallbackToDefaultOnNotFound, rolls back broken live switches, and clears micError in error state', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     const net = createLoopbackNetwork()
     const invite = { room: 'di-voice-v2-swap', mode: 'mqtt' as const }
 
     const requestedDevices: (string | undefined)[] = []
     let failDevices = new Set<string>(['unplugged-mic'])
+    let denyDevices = new Set<string>()
     let failDefault = false
     let pendingGate: { resolve: () => void } | null = null
 
@@ -151,6 +152,11 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
         await new Promise<void>((resolve) => {
           pendingGate!.resolve = resolve
         })
+      }
+      if (exactId && denyDevices.has(exactId)) {
+        const err = new Error('Permission denied')
+        err.name = 'NotAllowedError'
+        throw err
       }
       if (
         (exactId && failDevices.has(exactId)) ||
@@ -178,9 +184,9 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
       RTCPeerConnection: net.RTCPeerConnection,
       signaling: net.signaling
     })
-    let resetCount = 0
-    roomA.onVoiceDeviceReset = () => {
-      resetCount += 1
+    const syncedDevices: (string | null)[] = []
+    roomA.onVoiceDeviceSync = (deviceId) => {
+      syncedDevices.push(deviceId)
     }
 
     await Promise.all([roomA.connect(), roomB.connect()])
@@ -188,10 +194,12 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
       () => roomA.getUiSnapshot().peers.length === 1 && roomB.getUiSnapshot().peers.length === 1
     )
 
-    // 1. toggleMic() with saved unplugged device auto-recovers to System Default & invokes onVoiceDeviceReset
+    // 1. Initial toggleMic() with saved unplugged device uses Meshpost 0.6.0 fallbackToDefaultOnNotFound
+    //    within the same epoch (zero 'error' flash) and syncs saved device back to null.
     const status1 = await roomA.toggleMic()
     expect(status1).toBe('live')
-    expect(resetCount).toBe(1)
+    expect(roomA.getVoiceSnapshot().micError).toBeNull()
+    expect(syncedDevices).toEqual([null])
     expect(requestedDevices).toEqual(['unplugged-mic', undefined])
 
     // Wait for initial addStream renegotiation to settle, then snapshot offerCount
@@ -206,15 +214,28 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     expect(net.getOfferCount()).toBe(offersBeforeSwap)
     expect(net.getReplaceTrackCount()).toBeGreaterThan(replacesBeforeSwap)
 
-    // 3. Live switchMicDevice('unplugged-mic') auto-recovers back to System Default & fires onVoiceDeviceReset
+    // 3. Explicit live switchMicDevice('unplugged-mic') keeps 'usb-mic-2' live (zero renegotiation),
+    //    surfaces micError 'not-found', and rolls back selection via onVoiceDeviceSync('usb-mic-2').
     const status3 = await roomA.switchMicDevice('unplugged-mic')
     expect(status3).toBe('live')
-    expect(resetCount).toBe(2)
+    expect(roomA.getVoiceSnapshot().micError?.code).toBe('not-found')
+    expect(roomA.getVoiceSnapshot().deviceId).toBe('usb-mic-2')
+    expect(syncedDevices).toEqual([null, 'usb-mic-2'])
     expect(net.getOfferCount()).toBe(offersBeforeSwap)
 
-    // 4. Stale 'error' guard: genuinely enter micStatus === 'error' with micError.code === 'not-found',
-    //    then select a valid device while in 'error' -> MUST NOT wipe the valid selection or fire reset!
+    // 4. In-flight switch cancellation: switch to slow-mic then quickly back to usb-mic-2 must NOT early-return!
+    pendingGate = { resolve: () => {} }
+    const slowSwitch = roomA.switchMicDevice('slow-mic')
+    const cancelBack = roomA.switchMicDevice('usb-mic-2')
+    pendingGate.resolve()
+    await Promise.all([slowSwitch, cancelBack])
+    expect(roomA.getVoiceSnapshot().deviceId).toBe('usb-mic-2')
+    pendingGate = null
+
+    // 5. Meshpost 0.6.0 switchDevice() in 'error' state clears micError and transitions to 'off'
+    //    without calling getUserMedia or firing onVoiceDeviceSync.
     roomA.stopMic()
+    await roomA.switchMicDevice(null)
     failDefault = true
     const errStatus = await roomA.toggleMic()
     expect(errStatus).toBe('error')
@@ -222,17 +243,19 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     failDefault = false
 
     const reqsBefore = requestedDevices.length
+    const syncsBefore = syncedDevices.length
     const afterSelect = await roomA.switchMicDevice('valid-mic-3')
-    expect(afterSelect).toBe('error')
+    expect(afterSelect).toBe('off')
+    expect(roomA.getVoiceSnapshot().micError).toBeNull()
     expect(roomA.getVoiceSnapshot().deviceId).toBe('valid-mic-3')
-    expect(resetCount).toBe(2)
+    expect(syncedDevices.length).toBe(syncsBefore)
     expect(requestedDevices.length).toBe(reqsBefore)
 
     // Subsequent toggleMic() acquires the newly selected valid device cleanly
     expect(await roomA.toggleMic()).toBe('live')
     expect(requestedDevices[requestedDevices.length - 1]).toBe('valid-mic-3')
 
-    // 5. 'requesting'-state switchMicDevice('dead-b') recovers by starting System Default ('live')
+    // 6. 'requesting'-state switchMicDevice('dead-b') triggers acquireMic() with fallbackToDefaultOnNotFound
     roomA.stopMic()
     failDevices = new Set(['dead-b'])
     pendingGate = { resolve: () => {} }
@@ -243,7 +266,29 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     pendingGate.resolve()
     await inflightToggle
     expect(recoveredFromRequesting).toBe('live')
-    expect(resetCount).toBe(3)
+    expect(syncedDevices[syncedDevices.length - 1]).toBeNull()
+
+    // 7. 'requesting'-state switchMicDevice('denied-mic') failing with NotAllowedError keeps
+    //    voice.deviceId === 'denied-mic' and does NOT roll back to 'slow-mic' via onVoiceDeviceSync.
+    roomA.stopMic()
+    denyDevices = new Set(['denied-mic'])
+    pendingGate = { resolve: () => {} }
+    await roomA.switchMicDevice('slow-mic')
+    const syncsBeforeDeny = syncedDevices.length
+    const inflightBeforeDeny = roomA.toggleMic()
+    expect(roomA.getVoiceSnapshot().micStatus).toBe('requesting')
+    const deniedStatus = await roomA.switchMicDevice('denied-mic')
+    pendingGate.resolve()
+    await inflightBeforeDeny
+    expect(deniedStatus).toBe('error')
+    expect(roomA.getVoiceSnapshot().micError?.code).toBe('permission-denied')
+    expect(roomA.getVoiceSnapshot().deviceId).toBe('denied-mic')
+    expect(syncedDevices.length).toBe(syncsBeforeDeny)
+
+    // Subsequent toggleMic() after permission is granted requests the synchronized 'denied-mic'
+    denyDevices.clear()
+    expect(await roomA.toggleMic()).toBe('live')
+    expect(requestedDevices[requestedDevices.length - 1]).toBe('denied-mic')
 
     roomA.leave()
     roomB.leave()
@@ -286,7 +331,8 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     expect(roomA.getPeerVolume(roomB1.selfPeerId)).toBeCloseTo(0.35, 5)
     expect(roomA.isPeerMuted(roomB2.selfPeerId)).toBe(false)
     expect(roomA.getPeerVolume(roomB2.selfPeerId)).toBe(1)
-    expect(roomA.getUiSnapshot().peerVolumes[roomB1.selfPeerId]).toBeCloseTo(0.35, 5)
+    expect(roomA.getUiSnapshot().voice.peerVolumes[roomB1.selfPeerId]).toBeCloseTo(0.35, 5)
+    expect(roomA.getUiSnapshot().voice.peerVolumes[roomB2.selfPeerId]).toBeUndefined()
 
     // Bravo reloads (F5 -> new peerId, same verified idB): roomA hydrates mute & volume automatically!
     roomB1.leave()
@@ -321,7 +367,8 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
       selfSpeaking: false,
       remotePeers: ['p-muted', 'p-live', 'p-spec-muted', 'p-spec-live'],
       speakingPeers: ['p-muted', 'p-live', 'p-spec-muted', 'p-spec-live'],
-      mutedPeers: ['p-muted', 'p-spec-muted']
+      mutedPeers: ['p-muted', 'p-spec-muted'],
+      peerVolumes: {}
     }
 
     // Surface 1: GameUi formatPeerVoiceBadge
@@ -463,5 +510,18 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
       if (origWin) Object.defineProperty(globalThis, 'window', origWin)
       else delete (globalThis as { window?: unknown }).window
     }
+  })
+
+  it('filters synthetic default/communications aliases and labels untitled audio inputs cleanly', () => {
+    const filtered = filterAudioInputDevices([
+      { deviceId: 'default', label: 'Default - Built-in Mic', groupId: 'g1' },
+      { deviceId: 'communications', label: 'Communications - Headset', groupId: 'g2' },
+      { deviceId: 'hw-1', label: 'USB Studio Mic', groupId: 'g3' },
+      { deviceId: 'hw-2', label: '', groupId: 'g4' }
+    ])
+    expect(filtered).toEqual([
+      { deviceId: 'hw-1', label: 'USB Studio Mic' },
+      { deviceId: 'hw-2', label: 'Microphone 2' }
+    ])
   })
 })
