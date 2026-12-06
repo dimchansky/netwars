@@ -106,10 +106,7 @@ function writeAllPrefs(map: Map<string, PeerVoicePref>, storage: Storage | null)
   }
 }
 
-export function loadPeerVoicePref(
-  userId: string,
-  storage?: Storage | null
-): PeerVoicePref | null {
+export function loadPeerVoicePref(userId: string, storage?: Storage | null): PeerVoicePref | null {
   if (!userId) return null
   return readAllPrefs(resolveSessionStorage(storage)).get(userId) ?? null
 }
@@ -366,7 +363,11 @@ export class RoomVoiceController {
   }
 
   getExtraSpeakers(slotPeerIds: ReadonlySet<string>): readonly string[] {
-    return selectExtraSpeakers(this.getView(), slotPeerIds, (peerId) => this.peerLookup?.(peerId)?.name)
+    return selectExtraSpeakers(
+      this.getView(),
+      slotPeerIds,
+      (peerId) => this.peerLookup?.(peerId)?.name
+    )
   }
 
   private buildRawSnapshot(): VoiceSnapshot {
@@ -374,6 +375,7 @@ export class RoomVoiceController {
     return {
       micStatus: 'off',
       micError: null,
+      micStopReason: null,
       deviceId: this.deviceId,
       autoplayBlocked: false,
       deafened: this.deafened,

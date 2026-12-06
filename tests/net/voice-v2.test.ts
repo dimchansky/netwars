@@ -56,23 +56,27 @@ function makeMemoryStorage(): Storage {
   }
 }
 
-function makeFakeStream(deviceId: string): MediaStream {
-  const tracks: MediaStreamTrack[] = [
-    {
-      id: `track-${deviceId}-${crypto.randomUUID().slice(0, 8)}`,
-      kind: 'audio',
-      enabled: true,
-      readyState: 'live',
-      stop() {
-        ;(this as { readyState: string }).readyState = 'ended'
-      },
-      getSettings() {
-        return { deviceId }
-      },
-      addEventListener() {},
-      removeEventListener() {}
-    } as unknown as MediaStreamTrack
-  ]
+function makeFakeStream(deviceId: string): MediaStream & { triggerEnded(): void } {
+  const endedListeners = new Set<() => void>()
+  const track = {
+    id: `track-${deviceId}-${crypto.randomUUID().slice(0, 8)}`,
+    kind: 'audio',
+    enabled: true,
+    readyState: 'live',
+    stop() {
+      this.readyState = 'ended'
+    },
+    getSettings() {
+      return { deviceId }
+    },
+    addEventListener(type: string, fn: () => void) {
+      if (type === 'ended') endedListeners.add(fn)
+    },
+    removeEventListener(type: string, fn: () => void) {
+      if (type === 'ended') endedListeners.delete(fn)
+    }
+  }
+  const tracks: MediaStreamTrack[] = [track as unknown as MediaStreamTrack]
   return {
     id: `stream-${crypto.randomUUID().slice(0, 8)}`,
     getTracks: () => [...tracks],
@@ -84,8 +88,12 @@ function makeFakeStream(deviceId: string): MediaStream {
     removeTrack(t: MediaStreamTrack) {
       const idx = tracks.indexOf(t)
       if (idx !== -1) tracks.splice(idx, 1)
+    },
+    triggerEnded() {
+      track.readyState = 'ended'
+      for (const fn of [...endedListeners]) fn()
     }
-  } as unknown as MediaStream
+  } as unknown as MediaStream & { triggerEnded(): void }
 }
 
 describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery, userId hydration, & 3-surface mute suppression', () => {
@@ -137,6 +145,7 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     let failDefault = false
     let pendingGate: { resolve: () => void } | null = null
 
+    let lastStream: (MediaStream & { triggerEnded(): void }) | null = null
     const mockGetUserMedia = async (constraints?: MediaStreamConstraints): Promise<MediaStream> => {
       const audio = constraints?.audio
       let exactId: string | undefined
@@ -167,7 +176,8 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
         err.name = 'OverconstrainedError'
         throw err
       }
-      return makeFakeStream(exactId ?? 'system-default')
+      lastStream = makeFakeStream(exactId ?? 'system-default')
+      return lastStream
     }
 
     Object.defineProperty(globalThis, 'navigator', {
@@ -302,6 +312,19 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     denyDevices.clear()
     expect(await roomA.voice.toggleMic()).toBe('live')
     expect(requestedDevices[requestedDevices.length - 1]).toBe('denied-mic')
+    expect(roomA.voice.getView().micStopReason).toBeNull()
+
+    // 8. Meshpost 0.7.0 MicStopReason: unexpected hardware track 'ended' sets 'ended',
+    //    while explicit stopMic() sets 'stopped'.
+    lastStream!.triggerEnded()
+    expect(roomA.voice.getView().micStatus).toBe('off')
+    expect(roomA.voice.getView().micStopReason).toBe('ended')
+
+    expect(await roomA.voice.toggleMic()).toBe('live')
+    expect(roomA.voice.getView().micStopReason).toBeNull()
+    roomA.voice.stopMic()
+    expect(roomA.voice.getView().micStatus).toBe('off')
+    expect(roomA.voice.getView().micStopReason).toBe('stopped')
 
     roomA.leave()
     expect(roomA.voice.getView().micStatus).toBe('off')
@@ -374,6 +397,7 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     const rawVoice: VoiceSnapshot = {
       micStatus: 'live',
       micError: null,
+      micStopReason: null,
       deviceId: null,
       autoplayBlocked: false,
       deafened: false,

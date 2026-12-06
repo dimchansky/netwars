@@ -4,6 +4,7 @@ import { EGA_PALETTE } from '../../src/assets/palette'
 import { applyRemotePeerSnapshot, createMultiplayerWorld } from '../../src/core/multiplayer'
 import { BorlandLcgRng } from '../../src/core/rng'
 import { CockpitHud, type HudSurface } from '../../src/hud/hud'
+import { projectVoiceView } from '../../src/net/room-voice'
 
 interface RecordedText {
   text: string
@@ -287,5 +288,56 @@ describe('hud/hud CockpitHud (in-process canvas seam & unified SP/MP instruments
     expect(specLabels).toContain('V')
     expect(specLabels).not.toContain('S')
     expect(t.getSaves()).toBe(t.getRestores())
+
+    // Meshpost 0.7.0 micStopReason: 'ended' shows MIC: LOST while manual 'stopped' shows MIC: OFF
+    t.reset()
+    t.hud.renderMultiplayer(spec, {
+      graphicsMode: 'polygons',
+      mouseEnabled: false,
+      mouseX: 0,
+      mouseY: 0,
+      roomName: 'dogfight-1',
+      voice: projectVoiceView({
+        micStatus: 'off',
+        micError: null,
+        micStopReason: 'ended',
+        deviceId: null,
+        autoplayBlocked: false,
+        deafened: false,
+        volume: 1,
+        selfSpeaking: false,
+        remotePeers: [],
+        speakingPeers: [],
+        mutedPeers: [],
+        peerVolumes: {}
+      }),
+      viewport: { x: 0, y: 0, width: 800, height: 600 }
+    })
+    expect(t.texts.map((x) => x.text)).toContain('MIC: LOST')
+
+    t.reset()
+    t.hud.renderMultiplayer(spec, {
+      graphicsMode: 'polygons',
+      mouseEnabled: false,
+      mouseX: 0,
+      mouseY: 0,
+      roomName: 'dogfight-1',
+      voice: projectVoiceView({
+        micStatus: 'off',
+        micError: null,
+        micStopReason: 'stopped',
+        deviceId: null,
+        autoplayBlocked: false,
+        deafened: false,
+        volume: 1,
+        selfSpeaking: false,
+        remotePeers: [],
+        speakingPeers: [],
+        mutedPeers: [],
+        peerVolumes: {}
+      }),
+      viewport: { x: 0, y: 0, width: 800, height: 600 }
+    })
+    expect(t.texts.map((x) => x.text)).toContain('MIC: OFF')
   })
 })

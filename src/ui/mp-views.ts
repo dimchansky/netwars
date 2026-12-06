@@ -16,6 +16,7 @@ import {
   formatPeerNetLabel,
   formatPeerRoleLabel,
   formatPeerVoiceBadge,
+  formatRoomNotice,
   formatSignalingBadge,
   makeCopyInviteButton,
   makeUtilityButton,
@@ -326,10 +327,7 @@ export function mountMultiplayerConnectView(
 }
 
 /** Step 2: Authentic 3D Multiplayer Lobby (lobby_select_slot, src/players.c L249-373). */
-export function mountMultiplayerLobbyView(
-  ctx: UiViewContext,
-  mp: MultiplayerUiState
-): MountedView {
+export function mountMultiplayerLobbyView(ctx: UiViewContext, mp: MultiplayerUiState): MountedView {
   const snap = mp.snapshot
   if (!snap) {
     return mountMultiplayerConnectView(ctx, mp)
@@ -367,7 +365,9 @@ export function mountMultiplayerLobbyView(
 
   const menubar = el('div', 'nw-retro-menubar')
   const left = el('div', 'nw-topbar-left')
-  left.appendChild(makeUtilityButton('← Leave', () => ctx.callbacks.onMpLeaveRoom(), 'mp-leave-btn'))
+  left.appendChild(
+    makeUtilityButton('← Leave', () => ctx.callbacks.onMpLeaveRoom(), 'mp-leave-btn')
+  )
   left.appendChild(makeCopyInviteButton(mp.inviteUrl))
   const specBtn = makeUtilityButton(
     snap.selfRole === 'spectator' ? 'Spectating ✓' : 'Spectate',
@@ -432,7 +432,7 @@ export function mountMultiplayerLobbyView(
   statusWrap.appendChild(badges)
   if (mp.error) statusWrap.appendChild(el('div', 'nw-notice', mp.error))
 
-  const noticeMsg = snap.notice || snap.voice.micError?.message || ''
+  const noticeMsg = formatRoomNotice(snap)
   const noticeEl = el('div', 'nw-notice', noticeMsg)
   noticeEl.style.display = noticeMsg ? 'block' : 'none'
   statusWrap.appendChild(noticeEl)
@@ -459,7 +459,13 @@ export function mountMultiplayerLobbyView(
 
     const frame = el('div', 'nw-mp-ship-frame')
     frame.appendChild(
-      createModelSlot(slotElements, SHIP_MODELS[slot]!, 'tumble', 'nw-model-slot nw-mp-ship-slot', 1.1)
+      createModelSlot(
+        slotElements,
+        SHIP_MODELS[slot]!,
+        'tumble',
+        'nw-model-slot nw-mp-ship-slot',
+        1.1
+      )
     )
     frame.addEventListener('click', () => {
       setMpSlotSelection(slot)
@@ -473,11 +479,7 @@ export function mountMultiplayerLobbyView(
     const claimBtn = el(
       'button',
       `nw-mp-slot-btn${holder ? ' occupied' : ''}`,
-      !snap.discoveryReady
-        ? 'Discovering...'
-        : holder
-          ? `${holder.name} (OCCUPIED)`
-          : 'Free'
+      !snap.discoveryReady ? 'Discovering...' : holder ? `${holder.name} (OCCUPIED)` : 'Free'
     ) as HTMLButtonElement
     claimBtn.type = 'button'
     claimBtn.disabled = !snap.discoveryReady || holder !== null
@@ -570,7 +572,11 @@ export function mountMultiplayerLobbyView(
         const netEl = el('span', 'nw-mp-peer-net', formatPeerNetLabel(p))
         meta.appendChild(netEl)
 
-        const pingBtn = el('button', 'nw-btn nw-btn-sm nw-peer-ping-btn', 'Ping') as HTMLButtonElement
+        const pingBtn = el(
+          'button',
+          'nw-btn nw-btn-sm nw-peer-ping-btn',
+          'Ping'
+        ) as HTMLButtonElement
         pingBtn.type = 'button'
         pingBtn.dataset.menuUtility = 'true'
         pingBtn.dataset.testid = `mp-ping-${p.peerId}`
@@ -618,7 +624,7 @@ export function mountMultiplayerLobbyView(
     micBtn.classList.toggle('active', v.micStatus === 'live')
     micBtn.disabled = v.micStatus === 'requesting'
     unlockBtn.style.display = v.autoplayBlocked ? 'inline-block' : 'none'
-    const nextNotice = curSnap.notice || v.micError?.message || ''
+    const nextNotice = formatRoomNotice(curSnap)
     noticeEl.textContent = nextNotice
     noticeEl.style.display = nextNotice ? 'block' : 'none'
     for (const [peerId, badge] of peerVoiceEls.entries()) {
@@ -781,7 +787,7 @@ export function mountMultiplayerNameEntryView(
   }
   form.appendChild(scoreTable)
 
-  const noticeMsg = snap.notice || snap.voice.micError?.message || ''
+  const noticeMsg = formatRoomNotice(snap)
   const noticeEl = el('div', 'nw-notice', noticeMsg)
   noticeEl.dataset.testid = 'mp-name-notice'
   noticeEl.style.display = noticeMsg ? 'block' : 'none'
@@ -812,7 +818,7 @@ export function mountMultiplayerNameEntryView(
     micBtn.classList.toggle('active', v.micStatus === 'live')
     micBtn.disabled = v.micStatus === 'requesting'
     unlockBtn.style.display = v.autoplayBlocked ? 'inline-block' : 'none'
-    const nextNotice = curSnap.notice || v.micError?.message || ''
+    const nextNotice = formatRoomNotice(curSnap)
     noticeEl.textContent = nextNotice
     noticeEl.style.display = nextNotice ? 'block' : 'none'
   }
@@ -892,7 +898,7 @@ export function mountMultiplayerFlightMenuView(
     el('p', 'nw-subtitle', `ROOM: ${latestSnap?.roomName ?? ''} · LIVE SIMULATION CONTINUES`)
   )
 
-  const noticeMsg = latestSnap ? latestSnap.notice || latestSnap.voice.micError?.message || '' : ''
+  const noticeMsg = latestSnap ? formatRoomNotice(latestSnap) : ''
   const noticeEl = el('div', 'nw-notice', noticeMsg)
   noticeEl.style.display = noticeMsg ? 'block' : 'none'
   card.appendChild(noticeEl)
@@ -1017,7 +1023,7 @@ export function mountMultiplayerFlightMenuView(
     }
     syncFlightMicVisibility(curSnap, ctx.getAudioInputDevices().length)
     unlockBtn.style.display = v.autoplayBlocked ? 'inline-block' : 'none'
-    const nextNotice = curSnap.notice || v.micError?.message || ''
+    const nextNotice = formatRoomNotice(curSnap)
     noticeEl.textContent = nextNotice
     noticeEl.style.display = nextNotice ? 'block' : 'none'
     for (const [peerId, badge] of peerVoiceEls.entries()) {

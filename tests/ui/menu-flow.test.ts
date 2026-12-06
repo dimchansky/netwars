@@ -5,14 +5,12 @@ import { KeyboardInput } from '../../src/input/keyboard'
 import type { RoomUiSnapshot } from '../../src/net/room'
 import { projectVoiceView } from '../../src/net/room-voice'
 import { computeModelRadius } from '../../src/render/meshes'
-import {
-  computeMpFlightMenuStructureKey,
-  computeMpLobbyStructureKey
-} from '../../src/ui/mp-views'
+import { computeMpFlightMenuStructureKey, computeMpLobbyStructureKey } from '../../src/ui/mp-views'
 import {
   filterAudioInputDevices,
   formatKeyCodes,
   formatPeerVoiceBadge,
+  formatRoomNotice,
   formatSignalingBadge
 } from '../../src/ui/screens'
 
@@ -161,6 +159,7 @@ describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
     const voice = projectVoiceView({
       micStatus: 'live',
       micError: null,
+      micStopReason: null,
       autoplayBlocked: false,
       deafened: false,
       volume: 1,
@@ -241,7 +240,11 @@ describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
     }
 
     // Live metric changes (RTT / signalingState / away) keep Lobby structure key identical (in-place patch!)
-    const key1 = computeMpLobbyStructureKey({ error: null, inviteUrl: '#room=arena-9' }, baseSnap, true)
+    const key1 = computeMpLobbyStructureKey(
+      { error: null, inviteUrl: '#room=arena-9' },
+      baseSnap,
+      true
+    )
     const key2 = computeMpLobbyStructureKey(
       { error: null, inviteUrl: '#room=arena-9' },
       {
@@ -272,5 +275,22 @@ describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
     })
     expect(fmKey2).toBe(fmKey1)
     expect(fmKeyRenamed).not.toBe(fmKey1)
+
+    // formatRoomNotice distinguishes unexpected hardware mic disconnect ('ended') from manual stop ('stopped')
+    const endedVoice = projectVoiceView({
+      ...voice,
+      micStatus: 'off',
+      micStopReason: 'ended'
+    })
+    const stoppedVoice = projectVoiceView({
+      ...voice,
+      micStatus: 'off',
+      micStopReason: 'stopped'
+    })
+    expect(formatRoomNotice({ notice: null, voice: endedVoice })).toContain(
+      'Microphone disconnected'
+    )
+    expect(formatRoomNotice({ notice: null, voice: stoppedVoice })).toBe('')
+    expect(formatRoomNotice({ notice: 'Room notice', voice: endedVoice })).toBe('Room notice')
   })
 })

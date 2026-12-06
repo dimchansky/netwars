@@ -8,12 +8,7 @@
  */
 
 import { EGA_PALETTE, UI_COLORS_NORMAL } from '../assets/palette'
-import {
-  RADAR_CX_REL,
-  RADAR_CY_REL,
-  SCREEN_ORIGIN_X,
-  SCREEN_ORIGIN_Y
-} from '../core/constants'
+import { RADAR_CX_REL, RADAR_CY_REL, SCREEN_ORIGIN_X, SCREEN_ORIGIN_Y } from '../core/constants'
 import { lvec3MiddleWord, orientationToQ14, vec3DotQ14, vec3ToLvec3 } from '../core/math'
 import {
   computeMultiplayerRadarBlips,
@@ -265,7 +260,7 @@ export class CockpitHud {
     // 4:3-equivalent cluster scaling so instruments never stretch horizontally in widescreen
     const baseH = Math.min(vh, (vw * 3) / 4)
     const sy = baseH / 350
-    const sx = ((baseH * 4) / 3) / 640
+    const sx = (baseH * 4) / 3 / 640
     return {
       ctx,
       vw,
@@ -362,7 +357,12 @@ export class CockpitHud {
     ctx.stroke()
   }
 
-  private drawGauges(frame: HudFrame, throttle: number, shields: number, showShields: boolean): void {
+  private drawGauges(
+    frame: HudFrame,
+    throttle: number,
+    shields: number,
+    showShields: boolean
+  ): void {
     const { ctx, vh, sx, sy, colFrame, colHi, lineW, inL } = frame
     const padX = inL + 16 * sx
     const bottomY = vh - 12 * sy
@@ -587,10 +587,24 @@ export class CockpitHud {
     y += stepY
 
     if (state.player.firePower > 0) {
-      y = this.drawStatusBar(frame, rightX, y, fontSize, 'EXTRA FIRE POWER', state.player.firePower / 256)
+      y = this.drawStatusBar(
+        frame,
+        rightX,
+        y,
+        fontSize,
+        'EXTRA FIRE POWER',
+        state.player.firePower / 256
+      )
     }
     if (state.player.extraThrust > 0) {
-      this.drawStatusBar(frame, rightX, y, fontSize, 'EXTRA THRUST', state.player.extraThrust / 4096)
+      this.drawStatusBar(
+        frame,
+        rightX,
+        y,
+        fontSize,
+        'EXTRA THRUST',
+        state.player.extraThrust / 4096
+      )
     }
   }
 
@@ -631,10 +645,24 @@ export class CockpitHud {
         )
       }
       if (state.player.firePower > 0) {
-        y = this.drawStatusBar(frame, rightX, y, fontSize, 'EXTRA FIRE POWER', state.player.firePower / 64)
+        y = this.drawStatusBar(
+          frame,
+          rightX,
+          y,
+          fontSize,
+          'EXTRA FIRE POWER',
+          state.player.firePower / 64
+        )
       }
       if (state.player.extraThrust > 0) {
-        y = this.drawStatusBar(frame, rightX, y, fontSize, 'EXTRA THRUST', state.player.extraThrust / 1024)
+        y = this.drawStatusBar(
+          frame,
+          rightX,
+          y,
+          fontSize,
+          'EXTRA THRUST',
+          state.player.extraThrust / 1024
+        )
       }
     }
 
@@ -683,6 +711,9 @@ export class CockpitHud {
       } else if (voice.micStatus === 'error') {
         micLabel = 'MIC: ERR'
         micColor = ega(12)
+      } else if (voice.micStatus === 'off' && voice.micStopReason === 'ended') {
+        micLabel = 'MIC: LOST'
+        micColor = ega(14)
       }
       if (voice.deafened) {
         micLabel += ' · DEAF'

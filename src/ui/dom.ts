@@ -191,6 +191,16 @@ export function formatMicLabel(status: MicStatus, upper = false): string {
   return `${prefix}: OFF`
 }
 
+/** Format the highest-priority room/voice notice (distinguishing unexpected mic disconnect from manual stop). */
+export function formatRoomNotice(snap: Pick<RoomUiSnapshot, 'notice' | 'voice'>): string {
+  if (snap.notice) return snap.notice
+  if (snap.voice.micError?.message) return snap.voice.micError.message
+  if (snap.voice.micStatus === 'off' && snap.voice.micStopReason === 'ended') {
+    return 'Microphone disconnected — click Mic to reconnect.'
+  }
+  return ''
+}
+
 /** Format a peer's inline voice badge using the authoritative VoiceView projection. */
 export function formatPeerVoiceBadge(peerId: string, voice: VoiceView): string {
   if (voice.mutedPeerSet.has(peerId)) return ' 🔇 MUTED'

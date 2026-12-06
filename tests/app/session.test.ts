@@ -76,6 +76,7 @@ function makeRoomSnapshot(
     voice: projectVoiceView({
       micStatus,
       micError: null,
+      micStopReason: null,
       autoplayBlocked: false,
       deafened: false,
       volume: 1,
@@ -124,6 +125,7 @@ function createStubRoom(
       projectVoiceView({
         micStatus,
         micError: null,
+        micStopReason: null,
         autoplayBlocked: false,
         deafened: false,
         volume: 1,

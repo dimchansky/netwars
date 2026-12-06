@@ -28,7 +28,7 @@
     "vitest": "^3.0.8"
   },
   "dependencies": {
-    "@dimchansky/meshpost": "^0.6.0",
+    "@dimchansky/meshpost": "^0.7.0",
     "three": "^0.187.0"
   }
 }

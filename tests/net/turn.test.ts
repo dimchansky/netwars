@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createCodecChannel, jsonCodec } from '@dimchansky/meshpost/channel'
 import { withLocalTabs } from '@dimchansky/meshpost/combine'
 import { joinRoom, type RTCPeerConnectionConstructor } from '@dimchansky/meshpost/room'
 import type {
@@ -206,7 +207,7 @@ describe('net/invite URL fragment codec', () => {
   })
 })
 
-describe('@dimchansky/meshpost 0.6.0 subpath, transport diagnostics & constructor DI integration', () => {
+describe('@dimchansky/meshpost 0.7.0 subpath, transport diagnostics & constructor DI integration', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
@@ -300,10 +301,15 @@ describe('@dimchansky/meshpost 0.6.0 subpath, transport diagnostics & constructo
     const voice = createVoice(room, { volume: 0.75, deafened: false })
 
     expect(voice.micStatus).toBe('off')
+    expect(voice.micStopReason).toBeNull()
     expect(voice.deviceId).toBeNull()
     expect(voice.mutedPeers).toEqual([])
     expect(voice.volume).toBe(0.75)
     expect(voice.deafened).toBe(false)
+
+    // Meshpost 0.7.0 exposes maxPayloadBytes = 16384 - 1 - utf8(name).length on CodecChannel
+    const stateCh = createCodecChannel(room, 'nw-state', jsonCodec())
+    expect(stateCh.maxPayloadBytes).toBe(16384 - 1 - 'nw-state'.length)
 
     let changes = 0
     voice.onChange(() => {
@@ -341,7 +347,12 @@ describe('@dimchansky/meshpost 0.6.0 subpath, transport diagnostics & constructo
         queueMicrotask(() => {
           if (this.readyState !== 0) return
           // Simulate corporate Wi-Fi blocking MQTT brokers while port-443 Nostr succeeds
-          if (url.includes('mqtt') || url.includes('emqx') || url.includes('hivemq') || url.includes('mosquitto')) {
+          if (
+            url.includes('mqtt') ||
+            url.includes('emqx') ||
+            url.includes('hivemq') ||
+            url.includes('mosquitto')
+          ) {
             this.readyState = 3
             this.onerror?.({ type: 'error' })
             this.onclose?.({ type: 'close' })
@@ -401,14 +412,20 @@ describe('@dimchansky/meshpost 0.6.0 subpath, transport diagnostics & constructo
     try {
       for (let i = 0; i < 8; i++) await Promise.resolve()
       expect(
-        openedUrls.some((u) => u.startsWith('wss://meshpost-ws-relay.dimchansky.workers.dev/ws?room='))
+        openedUrls.some((u) =>
+          u.startsWith('wss://meshpost-ws-relay.dimchansky.workers.dev/ws?room=')
+        )
       ).toBe(true)
       expect(statesHosted).toContain('online')
       // Even though all MQTT brokers failed, pooled Nostr/WS prevented any false 'signaling-error'!
       expect(errorsHosted).toEqual([])
       expect(transportEvents.some((e) => e.transport === 'ws' && e.state === 'online')).toBe(true)
-      expect(transportEvents.some((e) => e.transport === 'nostr' && e.state === 'online')).toBe(true)
-      expect(transportEvents.some((e) => e.transport === 'mqtt' && e.state === 'offline')).toBe(true)
+      expect(transportEvents.some((e) => e.transport === 'nostr' && e.state === 'online')).toBe(
+        true
+      )
+      expect(transportEvents.some((e) => e.transport === 'mqtt' && e.state === 'offline')).toBe(
+        true
+      )
     } finally {
       sessionHosted.close()
     }
@@ -435,9 +452,9 @@ describe('@dimchansky/meshpost 0.6.0 subpath, transport diagnostics & constructo
     })
     try {
       for (let i = 0; i < 8; i++) await Promise.resolve()
-      expect(
-        openedUrls.some((u) => u.includes('meshpost-ws-relay.dimchansky.workers.dev'))
-      ).toBe(false)
+      expect(openedUrls.some((u) => u.includes('meshpost-ws-relay.dimchansky.workers.dev'))).toBe(
+        false
+      )
       // Port-443 Nostr alone brings the pool online with zero signaling-error
       expect(statesLocal).toContain('online')
       expect(errorsLocal).toEqual([])
@@ -465,7 +482,9 @@ describe('@dimchansky/meshpost 0.6.0 subpath, transport diagnostics & constructo
     })
     try {
       for (let i = 0; i < 4; i++) await Promise.resolve()
-      const customIdx = openedUrls.findIndex((u) => u.startsWith('wss://custom.example.com/ws?token=xyz'))
+      const customIdx = openedUrls.findIndex((u) =>
+        u.startsWith('wss://custom.example.com/ws?token=xyz')
+      )
       const hostedIdx = openedUrls.findIndex((u) =>
         u.startsWith('wss://meshpost-ws-relay.dimchansky.workers.dev/ws?room=')
       )
@@ -608,19 +627,19 @@ describe('net/room formatRoomError', () => {
     expect(
       formatRoomError({ code: 'decrypt-failed', message: 'bad tag', peerId: 'peer-1' })
     ).toMatch(/password/i)
-    expect(
-      formatRoomError({ code: 'clock-skew', message: 'skew > 60s' })
-    ).toMatch(/clock is out of sync/i)
-    expect(
-      formatRoomError({ code: 'auth-failed', message: 'bad sig', peerId: 'peer-3' })
-    ).toMatch(/verification/i)
+    expect(formatRoomError({ code: 'clock-skew', message: 'skew > 60s' })).toMatch(
+      /clock is out of sync/i
+    )
+    expect(formatRoomError({ code: 'auth-failed', message: 'bad sig', peerId: 'peer-3' })).toMatch(
+      /verification/i
+    )
     expect(formatRoomError({ code: 'room-full', message: 'max peers' })).toMatch(/full/i)
     expect(
       formatRoomError({ code: 'ice-failed', message: 'ice failed', peerId: 'peer-2' })
     ).toMatch(/TURN/i)
-    expect(
-      formatRoomError({ code: 'signaling-error', message: 'all brokers failed' })
-    ).toBe('Signaling error: all brokers failed')
+    expect(formatRoomError({ code: 'signaling-error', message: 'all brokers failed' })).toBe(
+      'Signaling error: all brokers failed'
+    )
     expect(formatRoomError({ code: 'signaling-error', message: '' })).toMatch(/unavailable/i)
     expect(formatRoomError({ code: 'media-error', message: 'track ended' })).toBe(
       'Media error: track ended'

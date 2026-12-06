@@ -5,11 +5,7 @@
  * replacing `activeView` on render() automatically releases every previous screen's DOM refs.
  */
 
-import {
-  MIN_START_LEVEL,
-  type CampaignPhase,
-  type SinglePlayerCampaign
-} from '../app/campaign'
+import { MIN_START_LEVEL, type CampaignPhase, type SinglePlayerCampaign } from '../app/campaign'
 import type { MenuRenderState } from '../app/loop'
 import type { UserSettings } from '../app/settings'
 import type { ModelName } from '../assets/models'
@@ -32,11 +28,7 @@ import {
   type UiPersistentState,
   type UiViewContext
 } from './dom'
-import {
-  mountControlsModal,
-  mountHighScoresModal,
-  mountSettingsModal
-} from './modals'
+import { mountControlsModal, mountHighScoresModal, mountSettingsModal } from './modals'
 import {
   mountMultiplayerFlightMenuView,
   mountMultiplayerLobbyView,
@@ -56,6 +48,7 @@ export {
   filterAudioInputDevices,
   formatKeyCodes,
   formatPeerVoiceBadge,
+  formatRoomNotice,
   formatSignalingBadge,
   type ModalView,
   type MultiplayerDraftPatch,
