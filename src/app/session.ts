@@ -68,6 +68,7 @@ export interface SessionLoopPort {
 export type SessionUiPort = Pick<
   GameUi,
   | 'hasOpenModal'
+  | 'isMenuUtilityFocused'
   | 'render'
   | 'closeModal'
   | 'closeRetroModalOnEnter'
@@ -148,7 +149,6 @@ export interface AppSessionEnv {
   getLocationHref: () => string
   getLocationHash: () => string
   replaceHash: (hash: string | null) => void
-  isMenuUtilityFocused: () => boolean
 }
 
 export interface AppSessionPorts {
@@ -200,11 +200,6 @@ function defaultEnv(): AppSessionEnv {
       } else if (window.location.hash.includes('c=') || window.location.hash.includes('room=')) {
         window.history.replaceState(null, '', window.location.pathname + window.location.search)
       }
-    },
-    isMenuUtilityFocused: () => {
-      if (typeof document === 'undefined') return false
-      const activeEl = document.activeElement
-      return activeEl instanceof HTMLElement && activeEl.dataset.menuUtility === 'true'
     }
   }
 }
@@ -650,7 +645,7 @@ export class AppSession {
       return true
     }
 
-    if (this.env.isMenuUtilityFocused()) {
+    if (this.ui.isMenuUtilityFocused()) {
       return false
     }
 
@@ -929,6 +924,23 @@ export class AppSession {
         if (patch.draftPrivateTopic !== undefined) {
           this.mpUi.draftPrivateTopic = patch.draftPrivateTopic
         }
+      },
+      onMpRandomizeDraft: () => {
+        const draftRoom = this.env.generateRoomName()
+        const draftPassword = this.env.canUseWebCrypto() ? this.env.generateRoomPassword() : ''
+        const draftPrivateTopic = false
+        if (this.mpUi) {
+          this.mpUi.draftRoom = draftRoom
+          this.mpUi.draftPassword = draftPassword
+          this.mpUi.draftPrivateTopic = draftPrivateTopic
+        }
+        this.applySettings({
+          ...this.settings,
+          lastRoomName: draftRoom,
+          lastRoomPassword: draftPassword,
+          lastPrivateTopic: draftPrivateTopic
+        })
+        return { draftRoom, draftPassword, draftPrivateTopic }
       },
       onMpJoinRoom: (roomName, password, privateTopic) => {
         this.audio.unlock()

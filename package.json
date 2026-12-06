@@ -21,6 +21,7 @@
     "@playwright/test": "^1.65.2",
     "@types/three": "^0.187.0",
     "eslint": "^9.22.0",
+    "happy-dom": "^21.0.4",
     "prettier": "^3.5.3",
     "typescript": "^5.8.2",
     "typescript-eslint": "^8.26.1",

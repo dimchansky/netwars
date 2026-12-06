@@ -284,6 +284,7 @@ function createHarness(opts?: {
     get hasOpenModal() {
       return this.modalOpen
     },
+    isMenuUtilityFocused: vi.fn(() => menuUtilityFocused),
     render: vi.fn(() => {
       ui.renderCount += 1
     }),
@@ -349,8 +350,7 @@ function createHarness(opts?: {
       replaceHash: (h) => {
         replacedHashes.push(h)
         currentHash = h ?? ''
-      },
-      isMenuUtilityFocused: () => menuUtilityFocused
+      }
     }
   })
 

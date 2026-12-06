@@ -4,7 +4,7 @@
  */
 
 import type { ModelName } from '../assets/models'
-import { canUseWebCrypto, generateRoomName, generateRoomPassword } from '../net/invite'
+import { canUseWebCrypto } from '../net/invite'
 import type { RoomUiSnapshot } from '../net/room'
 import {
   createMicDeviceSelect,
@@ -64,6 +64,42 @@ export function computeMpLobbyStructureKey(
 export function computeMpFlightMenuStructureKey(snap: RoomUiSnapshot): string {
   const peersKey = snap.peers.map((p) => `${p.peerId}:${p.name}`).join('|')
   return `${snap.roomName}\x1f${peersKey}`
+}
+
+function syncVoiceElements(opts: {
+  snap: RoomUiSnapshot
+  micBtn?: HTMLButtonElement | null
+  micUpper: boolean
+  toggleMicHighlightClass?: boolean
+  unlockBtn: HTMLElement
+  noticeEl: HTMLElement
+  peerVoiceEls?: ReadonlyMap<string, HTMLElement>
+  peerAudioHandles?: ReadonlyMap<string, PeerAudioControlsHandle>
+  draggingRangeEl: HTMLInputElement | null
+}): void {
+  const v = opts.snap.voice
+  if (opts.micBtn) {
+    opts.micBtn.textContent = formatMicLabel(v.micStatus, opts.micUpper)
+    opts.micBtn.classList.toggle('active', v.micStatus === 'live')
+    if (opts.toggleMicHighlightClass) {
+      opts.micBtn.classList.toggle('nw-btn-hi', v.micStatus === 'live')
+    }
+    opts.micBtn.disabled = v.micStatus === 'requesting'
+  }
+  opts.unlockBtn.style.display = v.autoplayBlocked ? 'inline-block' : 'none'
+  const nextNotice = formatRoomNotice(opts.snap)
+  opts.noticeEl.textContent = nextNotice
+  opts.noticeEl.style.display = nextNotice ? 'block' : 'none'
+  if (opts.peerVoiceEls) {
+    for (const [peerId, badge] of opts.peerVoiceEls.entries()) {
+      badge.textContent = formatPeerVoiceBadge(peerId, v)
+    }
+  }
+  if (opts.peerAudioHandles) {
+    for (const handle of opts.peerAudioHandles.values()) {
+      handle.sync(v, opts.draggingRangeEl)
+    }
+  }
 }
 
 /** Step 1: Compact Retro Room Connect (skipped automatically on #c=... / #room=... links). */
@@ -161,11 +197,7 @@ export function mountMultiplayerConnectView(
   passInput.placeholder = 'Empty = unencrypted'
   passInput.value = draftPasswordVal
   passInput.dataset.testid = 'mp-password-input'
-  passInput.addEventListener('input', () => {
-    draftPasswordVal = passInput.value
-    ctx.callbacks.onMpDraftChange({ draftPassword: draftPasswordVal })
-  })
-  const togglePassBtn = el('button', 'nw-btn nw-btn-sm nw-pass-toggle', 'Show') as HTMLButtonElement
+  const togglePassBtn = el('button', 'nw-btn nw-btn-sm nw-pass-toggle', 'Show')
   togglePassBtn.type = 'button'
   togglePassBtn.dataset.menuUtility = 'true'
   togglePassBtn.dataset.testid = 'mp-password-toggle'
@@ -183,11 +215,7 @@ export function mountMultiplayerConnectView(
 
   const privateRow = el('div', 'nw-field')
   privateRow.appendChild(el('span', '', 'Private Topic'))
-  const privateBtn = el(
-    'button',
-    'nw-btn nw-btn-sm nw-private-topic-btn',
-    'Off — Standard'
-  ) as HTMLButtonElement
+  const privateBtn = el('button', 'nw-btn nw-btn-sm nw-private-topic-btn', 'Off — Standard')
   privateBtn.type = 'button'
   privateBtn.dataset.menuUtility = 'true'
   privateBtn.dataset.testid = 'mp-private-topic-toggle'
@@ -210,6 +238,8 @@ export function mountMultiplayerConnectView(
   syncPrivateTopicBtn()
 
   passInput.addEventListener('input', () => {
+    draftPasswordVal = passInput.value
+    ctx.callbacks.onMpDraftChange({ draftPassword: draftPasswordVal })
     syncPrivateTopicBtn()
   })
   privateBtn.addEventListener('click', () => {
@@ -250,42 +280,25 @@ export function mountMultiplayerConnectView(
   form.appendChild(turnKeyRow)
 
   const connectActions = el('div', 'nw-mp-connect-actions')
-  const joinBtn = el(
-    'button',
-    'nw-btn nw-btn-hi',
-    mp.connecting ? 'CONNECTING...' : 'JOIN ROOM'
-  ) as HTMLButtonElement
+  const joinBtn = el('button', 'nw-btn nw-btn-hi', mp.connecting ? 'CONNECTING...' : 'JOIN ROOM')
   joinBtn.type = 'submit'
   joinBtn.disabled = mp.connecting
   joinBtn.dataset.testid = 'mp-join-btn'
   connectActions.appendChild(joinBtn)
 
-  const randomBtn = el('button', 'nw-btn', 'NEW RANDOM ROOM') as HTMLButtonElement
+  const randomBtn = el('button', 'nw-btn', 'NEW RANDOM ROOM')
   randomBtn.type = 'button'
   randomBtn.disabled = mp.connecting
   randomBtn.dataset.menuUtility = 'true'
   randomBtn.dataset.testid = 'mp-random-room-btn'
   randomBtn.addEventListener('click', () => {
-    const nextRoom = generateRoomName()
-    const nextPass = canUseWebCrypto() ? generateRoomPassword() : ''
-    draftRoomVal = nextRoom
-    draftPasswordVal = nextPass
-    draftPrivateTopicVal = false
-    ctx.callbacks.onMpDraftChange({
-      draftRoom: nextRoom,
-      draftPassword: nextPass,
-      draftPrivateTopic: false
-    })
-    roomInput.value = nextRoom
-    passInput.value = nextPass
+    const next = ctx.callbacks.onMpRandomizeDraft()
+    draftRoomVal = next.draftRoom
+    draftPasswordVal = next.draftPassword
+    draftPrivateTopicVal = next.draftPrivateTopic
+    roomInput.value = next.draftRoom
+    passInput.value = next.draftPassword
     syncPrivateTopicBtn()
-    const cur = ctx.getSettings()
-    ctx.callbacks.onUpdateSettings({
-      ...cur,
-      lastRoomName: nextRoom,
-      lastRoomPassword: nextPass,
-      lastPrivateTopic: false
-    })
   })
   connectActions.appendChild(randomBtn)
   form.appendChild(connectActions)
@@ -480,7 +493,7 @@ export function mountMultiplayerLobbyView(ctx: UiViewContext, mp: MultiplayerUiS
       'button',
       `nw-mp-slot-btn${holder ? ' occupied' : ''}`,
       !snap.discoveryReady ? 'Discovering...' : holder ? `${holder.name} (OCCUPIED)` : 'Free'
-    ) as HTMLButtonElement
+    )
     claimBtn.type = 'button'
     claimBtn.disabled = !snap.discoveryReady || holder !== null
     claimBtn.dataset.testid = `mp-claim-${slot}`
@@ -503,17 +516,13 @@ export function mountMultiplayerLobbyView(ctx: UiViewContext, mp: MultiplayerUiS
       'button',
       'nw-retro-prompt nw-retro-prompt-hi',
       'ENTER AS SPECTATOR (ENTER)'
-    ) as HTMLButtonElement
+    )
     launchSpecBtn.type = 'button'
     launchSpecBtn.dataset.testid = 'mp-launch-btn'
     launchSpecBtn.addEventListener('click', () => ctx.callbacks.onMpEnterFlight())
     footer.appendChild(launchSpecBtn)
   } else {
-    const claimPrompt = el(
-      'button',
-      'nw-retro-prompt',
-      'Press ENTER to select ship'
-    ) as HTMLButtonElement
+    const claimPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to select ship')
     claimPrompt.type = 'button'
     claimPrompt.disabled = !snap.discoveryReady || snap.slots[ctx.state.mpSlotSelection] !== null
     claimPrompt.addEventListener('click', () => {
@@ -572,11 +581,7 @@ export function mountMultiplayerLobbyView(ctx: UiViewContext, mp: MultiplayerUiS
         const netEl = el('span', 'nw-mp-peer-net', formatPeerNetLabel(p))
         meta.appendChild(netEl)
 
-        const pingBtn = el(
-          'button',
-          'nw-btn nw-btn-sm nw-peer-ping-btn',
-          'Ping'
-        ) as HTMLButtonElement
+        const pingBtn = el('button', 'nw-btn nw-btn-sm nw-peer-ping-btn', 'Ping')
         pingBtn.type = 'button'
         pingBtn.dataset.menuUtility = 'true'
         pingBtn.dataset.testid = `mp-ping-${p.peerId}`
@@ -619,21 +624,16 @@ export function mountMultiplayerLobbyView(ctx: UiViewContext, mp: MultiplayerUiS
   ctx.root.appendChild(screen)
 
   const patchVoice = (curSnap: RoomUiSnapshot): void => {
-    const v = curSnap.voice
-    micBtn.textContent = formatMicLabel(v.micStatus, false)
-    micBtn.classList.toggle('active', v.micStatus === 'live')
-    micBtn.disabled = v.micStatus === 'requesting'
-    unlockBtn.style.display = v.autoplayBlocked ? 'inline-block' : 'none'
-    const nextNotice = formatRoomNotice(curSnap)
-    noticeEl.textContent = nextNotice
-    noticeEl.style.display = nextNotice ? 'block' : 'none'
-    for (const [peerId, badge] of peerVoiceEls.entries()) {
-      badge.textContent = formatPeerVoiceBadge(peerId, v)
-    }
-    const dragging = ctx.getDraggingRangeEl()
-    for (const handle of peerAudioHandles.values()) {
-      handle.sync(v, dragging)
-    }
+    syncVoiceElements({
+      snap: curSnap,
+      micBtn,
+      micUpper: false,
+      unlockBtn,
+      noticeEl,
+      peerVoiceEls,
+      peerAudioHandles,
+      draggingRangeEl: ctx.getDraggingRangeEl()
+    })
   }
 
   return {
@@ -798,7 +798,7 @@ export function mountMultiplayerNameEntryView(
   )
   form.appendChild(unlockBtn)
 
-  const startPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to start') as HTMLButtonElement
+  const startPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to start')
   startPrompt.type = 'submit'
   startPrompt.dataset.testid = 'mp-launch-btn'
   form.appendChild(startPrompt)
@@ -813,14 +813,14 @@ export function mountMultiplayerNameEntryView(
   ctx.root.appendChild(screen)
 
   const patchVoice = (curSnap: RoomUiSnapshot): void => {
-    const v = curSnap.voice
-    micBtn.textContent = formatMicLabel(v.micStatus, false)
-    micBtn.classList.toggle('active', v.micStatus === 'live')
-    micBtn.disabled = v.micStatus === 'requesting'
-    unlockBtn.style.display = v.autoplayBlocked ? 'inline-block' : 'none'
-    const nextNotice = formatRoomNotice(curSnap)
-    noticeEl.textContent = nextNotice
-    noticeEl.style.display = nextNotice ? 'block' : 'none'
+    syncVoiceElements({
+      snap: curSnap,
+      micBtn,
+      micUpper: false,
+      unlockBtn,
+      noticeEl,
+      draggingRangeEl: ctx.getDraggingRangeEl()
+    })
   }
 
   return {
@@ -920,7 +920,7 @@ export function mountMultiplayerFlightMenuView(
       'button',
       `nw-btn${latestSnap.voice.micStatus === 'live' ? ' nw-btn-hi active' : ''}`,
       formatMicLabel(latestSnap.voice.micStatus, true)
-    ) as HTMLButtonElement
+    )
     micBtn.type = 'button'
     micBtn.dataset.testid = 'mp-mic-btn'
     micBtn.disabled = latestSnap.voice.micStatus === 'requesting'
@@ -928,11 +928,7 @@ export function mountMultiplayerFlightMenuView(
     micBtnEl = micBtn
     micRow.appendChild(micBtn)
 
-    const releaseBtn = el(
-      'button',
-      'nw-btn nw-btn-sm nw-mp-release-mic-btn',
-      'RELEASE MIC'
-    ) as HTMLButtonElement
+    const releaseBtn = el('button', 'nw-btn nw-btn-sm nw-mp-release-mic-btn', 'RELEASE MIC')
     releaseBtn.type = 'button'
     releaseBtn.dataset.testid = 'mp-release-mic-btn'
     releaseBtn.addEventListener('click', () => ctx.callbacks.onMpStopMic())
@@ -1014,25 +1010,18 @@ export function mountMultiplayerFlightMenuView(
 
   const patchVoice = (curSnap: RoomUiSnapshot): void => {
     latestSnap = curSnap
-    const v = curSnap.voice
-    if (micBtnEl) {
-      micBtnEl.textContent = formatMicLabel(v.micStatus, true)
-      micBtnEl.classList.toggle('active', v.micStatus === 'live')
-      micBtnEl.classList.toggle('nw-btn-hi', v.micStatus === 'live')
-      micBtnEl.disabled = v.micStatus === 'requesting'
-    }
+    syncVoiceElements({
+      snap: curSnap,
+      micBtn: micBtnEl,
+      micUpper: true,
+      toggleMicHighlightClass: true,
+      unlockBtn,
+      noticeEl,
+      peerVoiceEls,
+      peerAudioHandles,
+      draggingRangeEl: ctx.getDraggingRangeEl()
+    })
     syncFlightMicVisibility(curSnap, ctx.getAudioInputDevices().length)
-    unlockBtn.style.display = v.autoplayBlocked ? 'inline-block' : 'none'
-    const nextNotice = formatRoomNotice(curSnap)
-    noticeEl.textContent = nextNotice
-    noticeEl.style.display = nextNotice ? 'block' : 'none'
-    for (const [peerId, badge] of peerVoiceEls.entries()) {
-      badge.textContent = formatPeerVoiceBadge(peerId, v)
-    }
-    const dragging = ctx.getDraggingRangeEl()
-    for (const handle of peerAudioHandles.values()) {
-      handle.sync(v, dragging)
-    }
   }
 
   return {

@@ -11,9 +11,14 @@
 import * as THREE from 'three'
 import type { ModelName } from '../assets/models'
 import { EGA_PALETTE, UI_COLORS_NORMAL } from '../assets/palette'
-import type { MultiplayerWorldState } from '../core/multiplayer'
-import type { SampledPeerState } from '../net/jitter'
-import type { AlienState, FlashKind, SinglePlayerWorldState, Vec3 } from '../core/types'
+import type { MultiplayerWorldState, RemoteShotState } from '../core/multiplayer'
+import type {
+  AlienState,
+  FlashKind,
+  Orientation,
+  SinglePlayerWorldState,
+  Vec3
+} from '../core/types'
 import { nwOriToThreeQuaternion, nwPosToThree, WORLD_SCALE } from './coords'
 import {
   canInterpolateAlien,
@@ -24,11 +29,61 @@ import {
   canInterpolateSatellite,
   interpolatePlayerCamera,
   interpolateTransform,
+  lerpVec3,
   slerpOrientationToQuaternion
 } from './interp'
 import { ModelCache, type GraphicsMode } from './meshes'
 
 export type FramingMode = 'widescreen' | '4:3'
+
+export interface RemotePeerRenderPose {
+  readonly peerId: string
+  readonly status: number
+  readonly hasSat: boolean
+  readonly satExploding: boolean
+  readonly pos: Vec3
+  readonly oriA: Orientation
+  readonly oriB: Orientation
+  readonly oriT: number
+  readonly satId: number
+  readonly satPos: Vec3
+  readonly shots: readonly RemoteShotState[]
+}
+
+export interface ThreeRendererLike {
+  readonly domElement: HTMLCanvasElement
+  autoClear: boolean
+  setPixelRatio(ratio: number): void
+  setClearColor(color: THREE.ColorRepresentation, alpha?: number): void
+  setSize(width: number, height: number, updateStyle?: boolean): void
+  getSize(target: THREE.Vector2): THREE.Vector2
+  setScissorTest(enable: boolean): void
+  setScissor(x: number, y: number, width: number, height: number): void
+  setViewport(x: number, y: number, width: number, height: number): void
+  clear(color?: boolean, depth?: boolean, stencil?: boolean): void
+  clearDepth(): void
+  render(scene: THREE.Scene, camera: THREE.Camera): void
+  dispose(): void
+}
+
+export interface WindowMetrics {
+  readonly innerWidth: number
+  readonly innerHeight: number
+  readonly devicePixelRatio: number
+  readonly visualViewport?: VisualViewportLike | null
+}
+
+export interface RendererTarget {
+  readonly renderer?: ThreeRendererLike
+  readonly getWindowMetrics?: () => WindowMetrics
+}
+
+export interface ViewportRect {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
 
 export interface MenuModelSlot {
   model: ModelName
@@ -47,6 +102,19 @@ const FLASH_HEX_NONE = 0x000000
 const FLASH_HEX_COLLISION = new THREE.Color(EGA_PALETTE[UI_COLORS_NORMAL.collisionFlash]!).getHex()
 const FLASH_HEX_HIT = new THREE.Color(EGA_PALETTE[UI_COLORS_NORMAL.hitFlash]!).getHex()
 const FLASH_HEX_POWERED = new THREE.Color(EGA_PALETTE[UI_COLORS_NORMAL.poweredHitFlash]!).getHex()
+
+function flashClearHex(flash: FlashKind): number {
+  switch (flash) {
+    case 'collision':
+      return FLASH_HEX_COLLISION
+    case 'hit':
+      return FLASH_HEX_HIT
+    case 'powered':
+      return FLASH_HEX_POWERED
+    default:
+      return FLASH_HEX_NONE
+  }
+}
 
 // Original render_shot (src/render.c L609, L628-634):
 // fill_disc draws a round disc of world radius 0x20 * (4/3) ≈ 42.67 world units.
@@ -152,9 +220,40 @@ export function computeViewportSize(
   }
 }
 
+/** Compute centered 4:3 pillarbox/letterbox or full-viewport rectangle for the 3D canvas & HUD. */
+export function computeFramedViewport(
+  width: number,
+  height: number,
+  framingMode: FramingMode,
+  fullViewportForMenus: boolean
+): ViewportRect {
+  const w = Math.max(1, Math.round(width))
+  const h = Math.max(1, Math.round(height))
+  if (framingMode === '4:3' && !fullViewportForMenus) {
+    const targetAspect = 4 / 3
+    if (w / h > targetAspect) {
+      const vw = Math.round(h * targetAspect)
+      return { x: Math.round((w - vw) / 2), y: 0, width: vw, height: h }
+    }
+    const vh = Math.round(w / targetAspect)
+    return { x: 0, y: Math.round((h - vh) / 2), width: w, height: vh }
+  }
+  return { x: 0, y: 0, width: w, height: h }
+}
+
+function defaultWindowMetrics(): WindowMetrics {
+  return {
+    innerWidth: window.innerWidth,
+    innerHeight: window.innerHeight,
+    devicePixelRatio: window.devicePixelRatio || 1,
+    visualViewport: window.visualViewport
+  }
+}
+
 export class GameRenderer {
   readonly canvas: HTMLCanvasElement
-  private readonly renderer: THREE.WebGLRenderer
+  private readonly renderer: ThreeRendererLike
+  private readonly getWindowMetrics: () => WindowMetrics
   private readonly scene = new THREE.Scene()
   private readonly camera = new THREE.PerspectiveCamera(VFOV_DEG, 4 / 3, CAM_NEAR, CAM_FAR)
   private readonly menuScene = new THREE.Scene()
@@ -210,12 +309,15 @@ export class GameRenderer {
   private readonly onContextLost: (e: Event) => void
   private readonly onContextRestored: () => void
 
-  constructor(container: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: 'high-performance'
-    })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+  constructor(container: HTMLElement, target?: RendererTarget) {
+    this.getWindowMetrics = target?.getWindowMetrics ?? defaultWindowMetrics
+    this.renderer =
+      target?.renderer ??
+      new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: 'high-performance'
+      })
+    this.renderer.setPixelRatio(Math.min(this.getWindowMetrics().devicePixelRatio || 1, 2))
     this.renderer.setClearColor(FLASH_HEX_NONE, 1)
     this.canvas = this.renderer.domElement
     this.canvas.className = 'nw-canvas-3d'
@@ -288,25 +390,19 @@ export class GameRenderer {
     this.resize()
   }
 
-  getViewportRect(): { x: number; y: number; width: number; height: number } {
-    const { width: w, height: h } = computeViewportSize(
-      window.innerWidth,
-      window.innerHeight,
-      window.visualViewport
+  getViewportRect(): ViewportRect {
+    const metrics = this.getWindowMetrics()
+    const { width, height } = computeViewportSize(
+      metrics.innerWidth,
+      metrics.innerHeight,
+      metrics.visualViewport
     )
-    if (this.framingMode === '4:3' && !this.fullViewportForMenus) {
-      const targetAspect = 4 / 3
-      if (w / h > targetAspect) {
-        const vw = Math.round(h * targetAspect)
-        return { x: Math.round((w - vw) / 2), y: 0, width: vw, height: h }
-      }
-      const vh = Math.round(w / targetAspect)
-      return { x: 0, y: Math.round((h - vh) / 2), width: w, height: vh }
-    }
-    return { x: 0, y: 0, width: w, height: h }
+    return computeFramedViewport(width, height, this.framingMode, this.fullViewportForMenus)
   }
 
   resize(): void {
+    const metrics = this.getWindowMetrics()
+    this.renderer.setPixelRatio(Math.min(metrics.devicePixelRatio || 1, 2))
     const rect = this.getViewportRect()
     this.renderer.setSize(rect.width, rect.height, false)
     this.canvas.style.left = `${rect.x}px`
@@ -432,15 +528,7 @@ export class GameRenderer {
     this.titleGroup.visible = false
     this.dynamicGroup.visible = true
 
-    const bgHex =
-      flash === 'collision'
-        ? FLASH_HEX_COLLISION
-        : flash === 'hit'
-          ? FLASH_HEX_HIT
-          : flash === 'powered'
-            ? FLASH_HEX_POWERED
-            : FLASH_HEX_NONE
-    this.renderer.setClearColor(bgHex, 1)
+    this.renderer.setClearColor(flashClearHex(flash), 1)
 
     const cam = interpolatePlayerCamera(prev, curr, alpha)
     nwPosToThree(cam.pos, this.camera.position)
@@ -454,14 +542,7 @@ export class GameRenderer {
 
     const addExplosion = (pos: Vec3, age: number, particleCount: number): void => {
       const use38 = particleCount > 12
-      const pool = use38 ? this.explosionPool38 : this.explosionPool12
-      const idx = use38 ? exp38Idx++ : exp12Idx++
-      const pts = pool[idx]
-      if (!pts) return
-      const spread = Math.max(1, age) * 18 * WORLD_SCALE
-      nwPosToThree(pos, pts.position)
-      pts.scale.setScalar(spread)
-      this.dynamicGroup.add(pts)
+      this.placeExplosion(pos, age, use38, use38 ? exp38Idx++ : exp12Idx++)
     }
 
     // 1. Aliens
@@ -566,28 +647,16 @@ export class GameRenderer {
       const ps = prev?.playerShots[i] ?? null
 
       if (s.explosion !== undefined) {
-        const ring = this.hitRingPool[i]!
-        // Original render_shot (render.c L580): r_out = ((state & 7) * 4 + 36) * 4/3 world units
-        const step = (s.explosion + 8) & 7
-        const rOutWorld = ((step * 4 + 0x24) * 4) / 3
-        const r = rOutWorld * WORLD_SCALE
-        nwPosToThree(s.pos, ring.position)
-        ring.quaternion.copy(this.camera.quaternion)
-        ring.scale.setScalar(r)
-        this.dynamicGroup.add(ring)
+        this.placeHitRing(this.hitRingPool[i]!, s.pos, (s.explosion + 8) & 7)
       } else {
         const interp = canInterpolatePlayerShot(ps, s)
           ? interpolateTransform(ps!.pos, ps!.ori, s.pos, s.ori, alpha)
           : interpolateTransform(null, null, s.pos, s.ori, 1)
-        const disc = this.playerShotPool[i]!
-        disc.material = s.powered ? this.matShotYellow : this.matShotWhite
-        nwPosToThree(interp.pos, disc.position)
-        disc.quaternion.copy(this.camera.quaternion)
-        // Ensure far shots remain clearly visible (matching fill_disc's 5-pixel plus minimum)
-        const dist = disc.position.distanceTo(this.camera.position)
-        const minScale = Math.max(1, (dist * 0.0045) / SHOT_DISC_RADIUS)
-        disc.scale.setScalar(minScale)
-        this.dynamicGroup.add(disc)
+        this.placeShotDisc(
+          this.playerShotPool[i]!,
+          interp.pos,
+          s.powered ? this.matShotYellow : this.matShotWhite
+        )
       }
     }
 
@@ -599,13 +668,7 @@ export class GameRenderer {
       const interp = canInterpolateAlienShot(ps, s)
         ? interpolateTransform(ps!.pos, ps!.ori, s.pos, s.ori, alpha)
         : interpolateTransform(null, null, s.pos, s.ori, 1)
-      const disc = this.alienShotPool[i]!
-      nwPosToThree(interp.pos, disc.position)
-      disc.quaternion.copy(this.camera.quaternion)
-      const dist = disc.position.distanceTo(this.camera.position)
-      const minScale = Math.max(1, (dist * 0.0045) / SHOT_DISC_RADIUS)
-      disc.scale.setScalar(minScale)
-      this.dynamicGroup.add(disc)
+      this.placeShotDisc(this.alienShotPool[i]!, interp.pos)
     }
 
     this.renderer.render(this.scene, this.camera)
@@ -617,21 +680,13 @@ export class GameRenderer {
     curr: MultiplayerWorldState,
     alpha: number,
     flash: FlashKind,
-    peerRender?: readonly (SampledPeerState | null)[]
+    peerRender?: readonly (RemotePeerRenderPose | null)[]
   ): void {
     if (this.contextLost) return
     this.titleGroup.visible = false
     this.dynamicGroup.visible = true
 
-    const bgHex =
-      flash === 'collision'
-        ? FLASH_HEX_COLLISION
-        : flash === 'hit'
-          ? FLASH_HEX_HIT
-          : flash === 'powered'
-            ? FLASH_HEX_POWERED
-            : FLASH_HEX_NONE
-    this.renderer.setClearColor(bgHex, 1)
+    this.renderer.setClearColor(flashClearHex(flash), 1)
 
     const isNear = (a: Vec3, b: Vec3, maxDist = 8192): boolean =>
       Math.abs(a[0] - b[0]) < maxDist &&
@@ -659,21 +714,8 @@ export class GameRenderer {
     let remoteRingIdx = 0
 
     const addExplosion = (pos: Vec3, age: number, use38: boolean): void => {
-      const pool = use38 ? this.explosionPool38 : this.explosionPool12
-      const idx = use38 ? exp38Idx++ : exp12Idx++
-      const pts = pool[idx]
-      if (!pts) return
-      const spread = Math.max(1, age) * 18 * WORLD_SCALE
-      nwPosToThree(pos, pts.position)
-      pts.scale.setScalar(spread)
-      this.dynamicGroup.add(pts)
+      this.placeExplosion(pos, age, use38, use38 ? exp38Idx++ : exp12Idx++)
     }
-
-    const lerpPos = (a: Vec3, b: Vec3): Vec3 => [
-      a[0] + (b[0] - a[0]) * alpha,
-      a[1] + (b[1] - a[1]) * alpha,
-      a[2] + (b[2] - a[2]) * alpha
-    ]
 
     // 1. Remote peer ships, peer satellites, and remote shots
     for (let slot = 0; slot < 4; slot++) {
@@ -722,7 +764,7 @@ export class GameRenderer {
             rp && rp.hasSat && !rp.satExploding && rp.satId === ps.satId
               ? rp.satPos
               : prevPs
-                ? lerpPos(prevPs.pos, ps.pos)
+                ? lerpVec3(prevPs.pos, ps.pos, alpha)
                 : ps.pos
           const satQuat = prevPs
             ? slerpOrientationToQuaternion(prevPs.ori, ps.ori, alpha)
@@ -739,12 +781,7 @@ export class GameRenderer {
         if (rs.exploding) {
           const ring = this.remoteRingPool[remoteRingIdx++]
           if (!ring) continue
-          const step = rs.lifeOrAge & 7
-          const r = (((step * 4 + 0x24) * 4) / 3) * WORLD_SCALE
-          nwPosToThree(rs.pos, ring.position)
-          ring.quaternion.copy(this.camera.quaternion)
-          ring.scale.setScalar(r)
-          this.dynamicGroup.add(ring)
+          this.placeHitRing(ring, rs.pos, rs.lifeOrAge & 7)
         } else {
           const disc = this.remoteShotPool[remoteShotIdx++]
           if (!disc) continue
@@ -753,15 +790,9 @@ export class GameRenderer {
             const prevRs = prevPeer?.shots.find(
               (x) => x.shotId === rs.shotId && !x.exploding && isNear(x.pos, rs.pos, 4096)
             )
-            if (prevRs) pos = lerpPos(prevRs.pos, rs.pos)
+            if (prevRs) pos = lerpVec3(prevRs.pos, rs.pos, alpha)
           }
-          disc.material = rs.powered ? this.matShotYellow : this.matShotWhite
-          nwPosToThree(pos, disc.position)
-          disc.quaternion.copy(this.camera.quaternion)
-          const dist = disc.position.distanceTo(this.camera.position)
-          const minScale = Math.max(1, (dist * 0.0045) / SHOT_DISC_RADIUS)
-          disc.scale.setScalar(minScale)
-          this.dynamicGroup.add(disc)
+          this.placeShotDisc(disc, pos, rs.powered ? this.matShotYellow : this.matShotWhite)
         }
       }
     }
@@ -792,32 +823,53 @@ export class GameRenderer {
       if (!s) continue
       const prevS = prev?.playerShots[i] ?? null
       if (s.explosion !== undefined) {
-        const ring = this.hitRingPool[i]!
-        const step = (s.explosion + 8) & 7
-        const r = (((step * 4 + 0x24) * 4) / 3) * WORLD_SCALE
-        nwPosToThree(s.pos, ring.position)
-        ring.quaternion.copy(this.camera.quaternion)
-        ring.scale.setScalar(r)
-        this.dynamicGroup.add(ring)
+        this.placeHitRing(this.hitRingPool[i]!, s.pos, (s.explosion + 8) & 7)
       } else {
         const canLerp =
           prevS !== null &&
           prevS.shotId === s.shotId &&
           prevS.explosion === undefined &&
           isNear(prevS.pos, s.pos, 4096)
-        const pos = canLerp ? lerpPos(prevS.pos, s.pos) : s.pos
-        const disc = this.playerShotPool[i]!
-        disc.material = s.powered ? this.matShotYellow : this.matShotWhite
-        nwPosToThree(pos, disc.position)
-        disc.quaternion.copy(this.camera.quaternion)
-        const dist = disc.position.distanceTo(this.camera.position)
-        const minScale = Math.max(1, (dist * 0.0045) / SHOT_DISC_RADIUS)
-        disc.scale.setScalar(minScale)
-        this.dynamicGroup.add(disc)
+        const pos = canLerp ? lerpVec3(prevS.pos, s.pos, alpha) : s.pos
+        this.placeShotDisc(
+          this.playerShotPool[i]!,
+          pos,
+          s.powered ? this.matShotYellow : this.matShotWhite
+        )
       }
     }
 
     this.renderer.render(this.scene, this.camera)
+  }
+
+  private placeExplosion(pos: Vec3, age: number, use38: boolean, idx: number): void {
+    const pool = use38 ? this.explosionPool38 : this.explosionPool12
+    const pts = pool[idx]
+    if (!pts) return
+    const spread = Math.max(1, age) * 18 * WORLD_SCALE
+    nwPosToThree(pos, pts.position)
+    pts.scale.setScalar(spread)
+    this.dynamicGroup.add(pts)
+  }
+
+  private placeHitRing(ring: THREE.Mesh, pos: Vec3, step: number): void {
+    // Original render_shot (render.c L580): r_out = ((state & 7) * 4 + 36) * 4/3 world units
+    const r = (((step * 4 + 0x24) * 4) / 3) * WORLD_SCALE
+    nwPosToThree(pos, ring.position)
+    ring.quaternion.copy(this.camera.quaternion)
+    ring.scale.setScalar(r)
+    this.dynamicGroup.add(ring)
+  }
+
+  private placeShotDisc(disc: THREE.Mesh, pos: Vec3, material?: THREE.Material): void {
+    if (material) disc.material = material
+    nwPosToThree(pos, disc.position)
+    disc.quaternion.copy(this.camera.quaternion)
+    // Ensure far shots remain clearly visible (matching fill_disc's 5-pixel plus minimum)
+    const dist = disc.position.distanceTo(this.camera.position)
+    const minScale = Math.max(1, (dist * 0.0045) / SHOT_DISC_RADIUS)
+    disc.scale.setScalar(minScale)
+    this.dynamicGroup.add(disc)
   }
 
   dispose(): void {

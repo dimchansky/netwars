@@ -56,10 +56,24 @@ export {
   type UiCallbacks
 } from './dom'
 
+export interface UiPlatformPort {
+  listAudioInputs(): Promise<readonly AudioInputDevice[]>
+  onAudioInputsChange(
+    cb: (devices: readonly AudioInputDevice[]) => void,
+    opts?: { immediate?: boolean; signal?: AbortSignal }
+  ): () => void
+}
+
+const DEFAULT_UI_PLATFORM: UiPlatformPort = {
+  listAudioInputs,
+  onAudioInputsChange
+}
+
 export class GameUi {
   private readonly root: HTMLDivElement
   private readonly banner: HTMLDivElement
   private readonly uiAbort = new AbortController()
+  private readonly platform: UiPlatformPort
 
   private readonly state: UiPersistentState = {
     titleSelection: 0,
@@ -92,8 +106,10 @@ export class GameUi {
     private readonly campaign: SinglePlayerCampaign,
     private readonly getSettings: () => UserSettings,
     private readonly getMpState: () => MultiplayerUiState | null,
-    private readonly callbacks: UiCallbacks
+    private readonly callbacks: UiCallbacks,
+    platform?: Partial<UiPlatformPort>
   ) {
+    this.platform = { ...DEFAULT_UI_PLATFORM, ...platform }
     this.root = document.createElement('div')
     this.root.className = 'nw-overlay-root'
     container.appendChild(this.root)
@@ -177,7 +193,7 @@ export class GameUi {
     window.addEventListener('pointercancel', handleDragEnd, { signal })
     window.addEventListener('blur', handleDragEnd, { signal })
 
-    onAudioInputsChange(
+    this.platform.onAudioInputsChange(
       (devices) => {
         if (signal.aborted) return
         this.audioDeviceEpoch += 1
@@ -189,6 +205,12 @@ export class GameUi {
 
   get hasOpenModal(): boolean {
     return this.modal !== 'none'
+  }
+
+  isMenuUtilityFocused(): boolean {
+    if (typeof document === 'undefined') return false
+    const activeEl = document.activeElement
+    return activeEl instanceof HTMLElement && activeEl.dataset.menuUtility === 'true'
   }
 
   setPointerLockBanner(show: boolean): void {
@@ -214,12 +236,7 @@ export class GameUi {
   }
 
   closeModal(): void {
-    this.activeView?.flushPendingInputs?.()
-    this.modal = 'none'
-    this.state.settings.listeningKey = null
-    this.state.settings.remapNotice = null
-    this.state.settings.scrollTop = 0
-    this.render()
+    this.openModal('none')
   }
 
   /** Close retro Help or High Scores modals when Enter is pressed (src/screens.c L238). */
@@ -286,10 +303,7 @@ export class GameUi {
   /** Handle Enter confirmation on retro menu screens (respecting focused utility buttons). */
   handleMenuConfirm(): boolean {
     if (this.modal !== 'none') return false
-    const active = document.activeElement
-    if (active instanceof HTMLElement && active.dataset.menuUtility === 'true') {
-      return false
-    }
+    if (this.isMenuUtilityFocused()) return false
     return this.activeView?.handleMenuConfirm?.() ?? false
   }
 
@@ -382,7 +396,7 @@ export class GameUi {
 
   private async refreshAudioInputDevices(): Promise<void> {
     const myEpoch = ++this.audioDeviceEpoch
-    const devices = await listAudioInputs()
+    const devices = await this.platform.listAudioInputs()
     if (this.uiAbort.signal.aborted || myEpoch !== this.audioDeviceEpoch) return
     this.applyAudioInputDevices(devices)
   }

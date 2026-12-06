@@ -73,6 +73,7 @@ export interface UiCallbacks {
   onUpdateSettings(next: UserSettings): void
   // Multiplayer lobby & flight callbacks
   onMpDraftChange(patch: MultiplayerDraftPatch): void
+  onMpRandomizeDraft(): { draftRoom: string; draftPassword: string; draftPrivateTopic: boolean }
   onMpJoinRoom(room: string, password: string, privateTopic: boolean): void
   onMpLeaveRoom(): void
   onMpSetPlayerName(name: string): void
