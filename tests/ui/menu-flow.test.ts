@@ -207,8 +207,6 @@ describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
       privateTopic: false,
       turnStatus: 'off',
       turnMessage: null,
-      stepRateHz: 18,
-      stepRateLocked: true,
       discoveryReady: true,
       selfRole: 'lobby',
       selfSlot: -1,

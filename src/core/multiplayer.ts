@@ -167,7 +167,9 @@ export function createMultiplayerWorld(
   spectator: boolean,
   name: string
 ): MultiplayerWorldState {
-  const corner = spectator ? { pos: [0, 0, 0] as Vec3, ori: identityOrientation() } : MP_SPAWN_CORNERS[slot & 3]!
+  const corner = spectator
+    ? { pos: [0, 0, 0] as Vec3, ori: identityOrientation() }
+    : MP_SPAWN_CORNERS[slot & 3]!
   return {
     myPeerId,
     mySlot: spectator ? -1 : slot & 3,
@@ -221,7 +223,7 @@ export function createMultiplayerWorld(
 export function respawnMultiplayerPlayer(st: MultiplayerWorldState): void {
   if (st.spectator || st.mySlot < 0) return
   const corner = MP_SPAWN_CORNERS[st.mySlot & 3]!
-  st.lifeId = ((st.lifeId + 1) & 0xffff) || 1
+  st.lifeId = (st.lifeId + 1) & 0xffff || 1
   st.player.pos = cloneVec3(corner.pos)
   st.player.vel = [0, 0, 0]
   st.player.ori = cloneOrientation(corner.ori)
@@ -244,6 +246,63 @@ export function respawnMultiplayerPlayer(st: MultiplayerWorldState): void {
   st.activeMessage = null
   st.messageTimer = 0
   st.lastFlash = null
+}
+
+/** Clear all world state associated with a permanently departed remote peer. */
+export function removePeerFromWorld(st: MultiplayerWorldState, peerId: string): void {
+  for (let slot = 0; slot < 4; slot++) {
+    if (st.peers[slot]?.peerId === peerId) {
+      st.peers[slot] = null
+    }
+  }
+  delete st.seenEvents[`hit:${peerId}`]
+  delete st.seenEvents[`sat:${peerId}`]
+  delete st.collectedPeerSats[peerId]
+}
+
+/** Clear a remote peer from a specific slot and reset its collected-satellite history on tenure change. */
+export function clearPeerSlotInWorld(
+  st: MultiplayerWorldState,
+  peerId: string,
+  slot: number
+): void {
+  if (slot >= 0 && slot < 4 && st.peers[slot]?.peerId === peerId) {
+    st.peers[slot] = null
+  }
+  delete st.collectedPeerSats[peerId]
+}
+
+/** Synchronize local away/hidden state and satellite clearing on the simulation tick boundary. */
+export function setMultiplayerAway(
+  st: MultiplayerWorldState,
+  away: boolean,
+  clearSat = false
+): void {
+  if (clearSat) {
+    st.satellite = null
+  }
+  if (st.away !== away) {
+    st.away = away
+    if (away) {
+      st.satellite = null
+      st.player.statusOut = 2
+    } else {
+      st.player.statusOut = st.player.shields > 0 ? 0 : 1
+    }
+  }
+}
+
+/** Remove any remote peer slot whose holder is no longer an active compatible player in that slot. */
+export function pruneStaleWorldPeers(
+  st: MultiplayerWorldState,
+  isSlotValid: (peerId: string, slot: number) => boolean
+): void {
+  for (let slot = 0; slot < 4; slot++) {
+    const existing = st.peers[slot]
+    if (existing && !isSlotValid(existing.peerId, slot)) {
+      st.peers[slot] = null
+    }
+  }
 }
 
 function recordSeen(map: Record<string, number[]>, key: string, value: number): boolean {
@@ -402,7 +461,7 @@ export function stepMultiplayer(
                 powered = true
               }
               const shotId = st.nextShotId
-              st.nextShotId = ((st.nextShotId + 1) & 0xffff) || 1
+              st.nextShotId = (st.nextShotId + 1) & 0xffff || 1
               st.playerShots[freeSlot] = {
                 shotId,
                 pos: shotPos,
@@ -576,7 +635,7 @@ export function stepMultiplayer(
     st.satelliteCounter = res.counter
     if (res.satellite) {
       const satId = st.nextSatId
-      st.nextSatId = ((st.nextSatId + 1) & 0xffff) || 1
+      st.nextSatId = (st.nextSatId + 1) & 0xffff || 1
       st.satellite = {
         kind: res.satellite.kind,
         satId,

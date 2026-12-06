@@ -17,7 +17,9 @@ import {
   HOSTED_ORIGIN,
   HOSTED_WS_RELAYS,
   isValidRoomName,
+  normalizeRoomInvite,
   parseInviteHash,
+  resolveInitialRoomDraft,
   validateWsRelayUrl
 } from '../../src/net/invite'
 import { formatRoomError } from '../../src/net/room'
@@ -34,6 +36,56 @@ describe('net/invite URL fragment codec', () => {
     expect(isValidRoomName('')).toBe(false)
     expect(isValidRoomName('bad room!')).toBe(false)
     expect(isValidRoomName('a'.repeat(65))).toBe(false)
+  })
+
+  it('normalizes room invites and initial drafts with single-source privateTopic and TURN key isolation', () => {
+    const settings = {
+      turnBrokerUrl: 'https://my-turn.example',
+      turnAccessKey: 'secret-key',
+      wsRelayUrl: 'wss://relay.example/ws?room=old&token=abc'
+    }
+
+    // Foreign TURN URL never receives saved turnAccessKey; WS URL strips ?room=
+    const foreign = normalizeRoomInvite(
+      {
+        room: 'arena-1',
+        mode: 'mqtt',
+        password: '  pass  ',
+        privateTopic: true,
+        turnUrl: 'https://other-turn.example'
+      },
+      settings,
+      true
+    )
+    expect(foreign.effectiveTurnUrl).toBe('https://other-turn.example')
+    expect(foreign.effectiveTurnKey).toBeUndefined()
+    expect(foreign.effectivePrivateTopic).toBe(true)
+    expect(foreign.normalizedInvite.wsUrl).toBe('wss://relay.example/ws?token=abc')
+    expect(foreign.normalizedInvite.password).toBe('pass')
+
+    // Non-crypto context disables privateTopic cleanly
+    const noCrypto = normalizeRoomInvite(
+      { room: 'arena-2', mode: 'mqtt', password: 'pass', privateTopic: true },
+      settings,
+      false
+    )
+    expect(noCrypto.effectivePrivateTopic).toBe(false)
+    expect(noCrypto.normalizedInvite.privateTopic).toBeUndefined()
+
+    // Initial draft falls back to random room+password when no saved room exists
+    const freshDraft = resolveInitialRoomDraft(
+      { lastRoomName: '', lastRoomPassword: '', lastPrivateTopic: false },
+      {
+        canCrypto: true,
+        generateRoomName: () => 'arena-rand',
+        generateRoomPassword: () => 'pw-rand'
+      }
+    )
+    expect(freshDraft).toEqual({
+      draftRoom: 'arena-rand',
+      draftPassword: 'pw-rand',
+      draftPrivateTopic: false
+    })
   })
 
   it('round-trips compact #c=... invite URL with room, password, mode, and TURN broker credentials', () => {

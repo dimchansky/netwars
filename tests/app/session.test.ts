@@ -64,8 +64,6 @@ function makeRoomSnapshot(
     privateTopic: Boolean(invite.privateTopic),
     turnStatus: 'off',
     turnMessage: null,
-    stepRateHz: 18,
-    stepRateLocked: true,
     discoveryReady: true,
     selfRole,
     selfSlot,
@@ -203,7 +201,8 @@ function createStubRoom(
     sendOutgoingEvents: vi.fn(),
     broadcastState: vi.fn(),
     samplePeerRenderStates: () => [],
-    getSlotRttMs: () => [null, null, null, null]
+    getSlotRttMs: () => [null, null, null, null],
+    getExtraSpeakers: () => []
   }
 
   record.room = room

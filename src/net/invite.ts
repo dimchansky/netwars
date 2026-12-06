@@ -9,7 +9,6 @@ export const HOSTED_ORIGIN = 'https://dimchansky.github.io'
 export const HOSTED_WS_RELAYS = ['wss://meshpost-ws-relay.dimchansky.workers.dev/ws'] as const
 
 export type SignalingMode = 'mqtt' | 'tab'
-export type RoomStepRateHz = 18
 
 export interface InviteParams {
   room: string
@@ -19,6 +18,32 @@ export interface InviteParams {
   wsUrl?: string
   turnUrl?: string
   turnKey?: string
+}
+
+export interface InviteSettingsContext {
+  readonly turnBrokerUrl: string
+  readonly turnAccessKey: string
+  readonly wsRelayUrl: string
+}
+
+export interface NormalizedRoomInvite {
+  readonly normalizedInvite: InviteParams
+  readonly effectiveTurnUrl: string | undefined
+  readonly effectiveTurnKey: string | undefined
+  readonly rawWsUrl: string | undefined
+  readonly effectivePrivateTopic: boolean
+}
+
+export interface RoomDraftSettingsContext {
+  readonly lastRoomName: string
+  readonly lastRoomPassword: string
+  readonly lastPrivateTopic: boolean
+}
+
+export interface RoomDraftState {
+  readonly draftRoom: string
+  readonly draftPassword: string
+  readonly draftPrivateTopic: boolean
 }
 
 const textEncoder = new TextEncoder()
@@ -68,9 +93,7 @@ export function generateRoomName(): string {
   return `arena-${hex}`
 }
 
-export function generateRoomPassword(): string {
-  const bytes = new Uint8Array(12)
-  crypto.getRandomValues(bytes)
+function bytesToBase64Url(bytes: Uint8Array): string {
   let bin = ''
   for (let i = 0; i < bytes.length; i++) {
     bin += String.fromCharCode(bytes[i]!)
@@ -78,13 +101,14 @@ export function generateRoomPassword(): string {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
+export function generateRoomPassword(): string {
+  const bytes = new Uint8Array(12)
+  crypto.getRandomValues(bytes)
+  return bytesToBase64Url(bytes)
+}
+
 function toBase64Url(text: string): string {
-  const bytes = textEncoder.encode(text)
-  let bin = ''
-  for (let i = 0; i < bytes.length; i++) {
-    bin += String.fromCharCode(bytes[i]!)
-  }
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return bytesToBase64Url(textEncoder.encode(text))
 }
 
 function fromBase64Url(encoded: string): string {
@@ -121,7 +145,10 @@ export function encodeInviteHash(invite: InviteParams): string {
   return '#c=' + toBase64Url(JSON.stringify(payload))
 }
 
-export function parseInviteHash(hash: string): { invite: InviteParams | null; error: string | null } {
+export function parseInviteHash(hash: string): {
+  invite: InviteParams | null
+  error: string | null
+} {
   const trimmed = hash.startsWith('#') ? hash.slice(1) : hash
   if (!trimmed) return { invite: null, error: null }
 
@@ -226,4 +253,81 @@ export function buildInviteUrl(baseHref: string, invite: InviteParams): string {
   const url = new URL(baseHref)
   url.hash = encodeInviteHash(invite)
   return url.toString()
+}
+
+/**
+ * Single source of truth for normalizing an invite + user settings before connecting:
+ * - Strips network params (`turnUrl`, `turnKey`, `wsUrl`, `privateTopic`) in `'tab'` mode.
+ * - Isolates saved `turnAccessKey` so it is never sent to a foreign invite `turnUrl`.
+ * - Enforces `privateTopic` eligibility (`password && mode !== 'tab' && canCrypto`).
+ * - Validates `wsUrl` for the outgoing invite while preserving `rawWsUrl` for connect-time warnings.
+ */
+export function normalizeRoomInvite(
+  invite: InviteParams,
+  settings: InviteSettingsContext,
+  canCrypto: boolean
+): NormalizedRoomInvite {
+  const isTab = invite.mode === 'tab'
+  const hasInviteTurn = Boolean(invite.turnUrl)
+  const effectiveTurnUrl = isTab ? undefined : invite.turnUrl || settings.turnBrokerUrl || undefined
+  const effectiveTurnKey = !effectiveTurnUrl
+    ? undefined
+    : hasInviteTurn && invite.turnUrl !== settings.turnBrokerUrl
+      ? invite.turnKey || undefined
+      : invite.turnKey || settings.turnAccessKey || undefined
+
+  const rawWsUrl = isTab ? undefined : invite.wsUrl || settings.wsRelayUrl || undefined
+  const validWsUrl = rawWsUrl ? (validateWsRelayUrl(rawWsUrl) ?? undefined) : undefined
+  const cleanPassword = invite.password?.trim().slice(0, 64) || undefined
+  const effectivePrivateTopic = Boolean(invite.privateTopic && cleanPassword && !isTab && canCrypto)
+
+  const normalizedInvite: InviteParams = {
+    room: invite.room,
+    mode: invite.mode,
+    ...(cleanPassword ? { password: cleanPassword } : {}),
+    ...(effectivePrivateTopic ? { privateTopic: true } : {}),
+    ...(validWsUrl ? { wsUrl: validWsUrl } : {}),
+    ...(effectiveTurnUrl ? { turnUrl: effectiveTurnUrl } : {}),
+    ...(effectiveTurnKey ? { turnKey: effectiveTurnKey } : {})
+  }
+
+  return {
+    normalizedInvite,
+    effectiveTurnUrl,
+    effectiveTurnKey,
+    rawWsUrl,
+    effectivePrivateTopic
+  }
+}
+
+/** Resolve initial room setup draft fields from optional prefill, saved room settings, or fresh random defaults. */
+export function resolveInitialRoomDraft(
+  settings: RoomDraftSettingsContext,
+  opts: {
+    prefill?: InviteParams
+    canCrypto: boolean
+    generateRoomName: () => string
+    generateRoomPassword: () => string
+  }
+): RoomDraftState {
+  const hasSavedRoom = settings.lastRoomName.length > 0
+  const draftRoom =
+    opts.prefill?.room || (hasSavedRoom ? settings.lastRoomName : opts.generateRoomName())
+  const draftPassword = opts.prefill
+    ? (opts.prefill.password ?? '')
+    : hasSavedRoom
+      ? settings.lastRoomPassword
+      : opts.canCrypto
+        ? opts.generateRoomPassword()
+        : ''
+  const draftPrivateTopic = Boolean(
+    opts.canCrypto &&
+    draftPassword.trim().length > 0 &&
+    (opts.prefill
+      ? Boolean(opts.prefill.privateTopic)
+      : hasSavedRoom
+        ? settings.lastPrivateTopic
+        : false)
+  )
+  return { draftRoom, draftPassword, draftPrivateTopic }
 }

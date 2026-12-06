@@ -17,6 +17,7 @@ import {
   type Voice,
   type VoiceSnapshot
 } from '@dimchansky/meshpost/voice'
+import { resolveSessionStorage } from './reclaim'
 
 export const VOICE_PREFS_STORAGE_KEY = 'netwars.mp.voice-prefs.v1'
 export const MAX_SAVED_VOICE_PREFS = 64
@@ -51,16 +52,6 @@ const EMPTY_SPEAKERS: readonly string[] = Object.freeze([])
 function clampVoiceVolume(v: number | undefined): number {
   if (typeof v !== 'number' || !Number.isFinite(v)) return 1
   return Math.max(0, Math.min(1, v))
-}
-
-function resolveSessionStorage(explicitStorage?: Storage | null): Storage | null {
-  if (explicitStorage !== undefined) return explicitStorage
-  try {
-    const s = globalThis.sessionStorage
-    return typeof s?.getItem === 'function' ? s : null
-  } catch {
-    return null
-  }
 }
 
 function readAllPrefs(storage: Storage | null): Map<string, PeerVoicePref> {

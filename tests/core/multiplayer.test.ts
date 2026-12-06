@@ -2,9 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { SHIELD_MAX } from '../../src/core/constants'
 import {
   applyRemotePeerSnapshot,
+  clearPeerSlotInWorld,
   createMultiplayerWorld,
   MP_SPAWN_CORNERS,
+  pruneStaleWorldPeers,
+  removePeerFromWorld,
   respawnMultiplayerPlayer,
+  setMultiplayerAway,
   stepMultiplayer
 } from '../../src/core/multiplayer'
 import { BorlandLcgRng } from '../../src/core/rng'
@@ -217,5 +221,62 @@ describe('core/multiplayer pure simulation', () => {
     expect(w.satellite).not.toBeNull()
     expect(w.satellite?.exploding).toBe(true)
     expect(w.satellite?.displayExponent).toBe(6)
+  })
+
+  it('seals peer departure, slot reset, away state, and stale pruning inside core/multiplayer helpers', () => {
+    const w = createMultiplayerWorld('self-p', 0, false, 'Ace')
+    const snap = {
+      slot: 1,
+      status: 0,
+      hasSat: false,
+      satExploding: false,
+      lifeId: 1,
+      score: 10,
+      pos: [100, 0, 0] as [number, number, number],
+      vel: [0, 0, 0] as [number, number, number],
+      ori: MP_SPAWN_CORNERS[1]!.ori,
+      satKind: 0,
+      satId: 0,
+      satPos: [0, 0, 0] as [number, number, number],
+      shots: []
+    }
+    applyRemotePeerSnapshot(w, 'peer-1', 'Bob', snap)
+    w.seenEvents['hit:peer-1'] = [1, 2]
+    w.seenEvents['sat:peer-1'] = [3]
+    w.collectedPeerSats['peer-1'] = [4]
+
+    clearPeerSlotInWorld(w, 'peer-1', 1)
+    expect(w.peers[1]).toBeNull()
+    expect(w.collectedPeerSats['peer-1']).toBeUndefined()
+    expect(w.seenEvents['hit:peer-1']).toEqual([1, 2])
+
+    applyRemotePeerSnapshot(w, 'peer-1', 'Bob', snap)
+    w.collectedPeerSats['peer-1'] = [5]
+    removePeerFromWorld(w, 'peer-1')
+    expect(w.peers[1]).toBeNull()
+    expect(w.seenEvents['hit:peer-1']).toBeUndefined()
+    expect(w.seenEvents['sat:peer-1']).toBeUndefined()
+    expect(w.collectedPeerSats['peer-1']).toBeUndefined()
+
+    applyRemotePeerSnapshot(w, 'peer-2', 'Cara', { ...snap, slot: 2 })
+    pruneStaleWorldPeers(w, () => false)
+    expect(w.peers[2]).toBeNull()
+
+    w.satellite = {
+      kind: 1,
+      satId: 7,
+      pos: [0, 0, 0],
+      ori: MP_SPAWN_CORNERS[0]!.ori,
+      exploding: false,
+      displayExponent: 0
+    }
+    setMultiplayerAway(w, true, true)
+    expect(w.away).toBe(true)
+    expect(w.satellite).toBeNull()
+    expect(w.player.statusOut).toBe(2)
+
+    setMultiplayerAway(w, false)
+    expect(w.away).toBe(false)
+    expect(w.player.statusOut).toBe(0)
   })
 })

@@ -90,8 +90,9 @@ export type LoopRoom = Pick<
   | 'broadcastState'
   | 'samplePeerRenderStates'
   | 'getSlotRttMs'
+  | 'getExtraSpeakers'
 > & {
-  readonly voice: Pick<RoomVoiceController, 'getView' | 'getExtraSpeakers'>
+  readonly voice: Pick<RoomVoiceController, 'getView'>
 }
 
 export interface MultiplayerLoopSession {
@@ -102,8 +103,6 @@ export interface MultiplayerLoopSession {
   lastFlash: FlashKind
   readonly menuOpen: boolean
 }
-
-const EMPTY_SPEAKERS: readonly string[] = Object.freeze([])
 
 export class GameLoop {
   private readonly clock: LoopClock
@@ -322,14 +321,7 @@ export class GameLoop {
     )
     const steer = session.menuOpen ? DISABLED_STEER : this.lastSteer
     const voice = session.room.voice.getView()
-    let extraSpeakers: readonly string[] = EMPTY_SPEAKERS
-    if (voice.audibleSpeakingSet.size > 0) {
-      const slotPeerIds = new Set<string>()
-      for (const p of session.world.peers) {
-        if (p) slotPeerIds.add(p.peerId)
-      }
-      extraSpeakers = session.room.voice.getExtraSpeakers(slotPeerIds)
-    }
+    const extraSpeakers = session.room.getExtraSpeakers()
     this.hud.renderMultiplayer(session.world, {
       graphicsMode: settings.graphicsMode,
       mouseEnabled: steer.enabled,

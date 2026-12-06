@@ -21,8 +21,9 @@ import {
   generateRoomName,
   generateRoomPassword,
   isValidRoomName,
+  normalizeRoomInvite,
   parseInviteHash,
-  validateWsRelayUrl,
+  resolveInitialRoomDraft,
   type InviteParams
 } from '../net/invite'
 import { clearReloadState } from '../net/reclaim'
@@ -359,26 +360,12 @@ export class AppSession {
     this.mpRoom?.leave()
     this.mpRoom = null
     this.campaign.abandonToTitle()
-    const hasSavedRoom = this.settings.lastRoomName.length > 0
-    const cryptoOk = this.env.canUseWebCrypto()
-    const draftRoom =
-      prefill?.room || (hasSavedRoom ? this.settings.lastRoomName : this.env.generateRoomName())
-    const draftPassword = prefill
-      ? (prefill.password ?? '')
-      : hasSavedRoom
-        ? this.settings.lastRoomPassword
-        : cryptoOk
-          ? this.env.generateRoomPassword()
-          : ''
-    const draftPrivateTopic = Boolean(
-      cryptoOk &&
-      draftPassword.trim().length > 0 &&
-      (prefill
-        ? Boolean(prefill.privateTopic)
-        : hasSavedRoom
-          ? this.settings.lastPrivateTopic
-          : false)
-    )
+    const { draftRoom, draftPassword, draftPrivateTopic } = resolveInitialRoomDraft(this.settings, {
+      prefill,
+      canCrypto: this.env.canUseWebCrypto(),
+      generateRoomName: this.env.generateRoomName,
+      generateRoomPassword: this.env.generateRoomPassword
+    })
     this.mpUi = {
       view: 'lobby',
       snapshot: null,
@@ -409,32 +396,13 @@ export class AppSession {
     this.mpRoom?.leave()
     this.mpRoom = null
 
-    const hasInviteTurn = Boolean(invite.turnUrl)
-    const effectiveTurnUrl =
-      invite.mode === 'tab' ? undefined : invite.turnUrl || this.settings.turnBrokerUrl || undefined
-    const effectiveTurnKey = !effectiveTurnUrl
-      ? undefined
-      : hasInviteTurn && invite.turnUrl !== this.settings.turnBrokerUrl
-        ? invite.turnKey || undefined
-        : invite.turnKey || this.settings.turnAccessKey || undefined
-
-    const rawWsUrl =
-      invite.mode === 'tab' ? undefined : invite.wsUrl || this.settings.wsRelayUrl || undefined
-    const validWsUrl = rawWsUrl ? (validateWsRelayUrl(rawWsUrl) ?? undefined) : undefined
-    const cleanPassword = invite.password?.trim().slice(0, 64) || undefined
-    const effectivePrivateTopic = Boolean(
-      invite.privateTopic && cleanPassword && invite.mode !== 'tab' && this.env.canUseWebCrypto()
-    )
-
-    const normalizedInvite: InviteParams = {
-      room: invite.room,
-      mode: invite.mode,
-      ...(cleanPassword ? { password: cleanPassword } : {}),
-      ...(effectivePrivateTopic ? { privateTopic: true } : {}),
-      ...(validWsUrl ? { wsUrl: validWsUrl } : {}),
-      ...(effectiveTurnUrl ? { turnUrl: effectiveTurnUrl } : {}),
-      ...(effectiveTurnKey ? { turnKey: effectiveTurnKey } : {})
-    }
+    const {
+      normalizedInvite,
+      effectiveTurnUrl,
+      effectiveTurnKey,
+      rawWsUrl,
+      effectivePrivateTopic
+    } = normalizeRoomInvite(invite, this.settings, this.env.canUseWebCrypto())
 
     this.mpUi = {
       view: 'lobby',

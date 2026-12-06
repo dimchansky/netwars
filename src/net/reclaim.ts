@@ -17,7 +17,7 @@ export interface SavedReloadState {
   ts: number
 }
 
-function resolveSessionStorage(explicitStorage?: Storage | null): Storage | null {
+export function resolveSessionStorage(explicitStorage?: Storage | null): Storage | null {
   if (explicitStorage !== undefined) return explicitStorage
   try {
     const s = globalThis.sessionStorage
@@ -34,7 +34,10 @@ export function saveReloadState(
   const s = resolveSessionStorage(storage)
   if (!s || !state.room) return
   if (state.role !== 'player' && state.role !== 'spectator') return
-  if (state.role === 'player' && (!Number.isInteger(state.slot) || state.slot < 0 || state.slot > 3)) {
+  if (
+    state.role === 'player' &&
+    (!Number.isInteger(state.slot) || state.slot < 0 || state.slot > 3)
+  ) {
     return
   }
   const clock = Number.isFinite(state.clock)

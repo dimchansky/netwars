@@ -151,6 +151,7 @@ describe('GameLoop deterministic stepping & resilience', () => {
       broadcastState: vi.fn(),
       samplePeerRenderStates: vi.fn(() => [null, null, null, null]),
       getSlotRttMs: vi.fn(() => [null, null, null, null]),
+      getExtraSpeakers: vi.fn(() => []),
       voice: {
         getView: () =>
           projectVoiceView({
@@ -166,8 +167,7 @@ describe('GameLoop deterministic stepping & resilience', () => {
             speakingPeers: [],
             mutedPeers: [],
             peerVolumes: {}
-          }),
-        getExtraSpeakers: vi.fn(() => [])
+          })
       }
     }
 

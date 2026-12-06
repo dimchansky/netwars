@@ -842,8 +842,11 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
     const roomA = new NetWarsRoom(invite, 'Alpha', undefined, {
       RTCPeerConnection: net.RTCPeerConnection,
       signaling: net.signaling,
+      identity: null,
       reloadState: null
     })
+    // Pre-connect snapshot respects injected deps.identity: null (never leaks global pilotIdentityStore)
+    expect(roomA.getUiSnapshot().selfUserId).toBeNull()
     const roomB = new NetWarsRoom(invite, 'Bravo', undefined, {
       RTCPeerConnection: net.RTCPeerConnection,
       signaling: net.signaling,
