@@ -494,9 +494,9 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
     // Live presence.clear() -> releases Slot 3 while peer stays connected in Lobby
     rawPresence.clear()
     await waitUntil(() => roomA.getUiSnapshot().slots[3] === null)
-    expect(roomA.getUiSnapshot().peers.some((p) => p.peerId === rawRoom.id && p.role === 'lobby')).toBe(
-      true
-    )
+    expect(
+      roomA.getUiSnapshot().peers.some((p) => p.peerId === rawRoom.id && p.role === 'lobby')
+    ).toBe(true)
 
     // Re-claim Slot 3 then switch to incompatible protocol v1 -> slot released & compatible === false
     rawPresence.set({
@@ -521,9 +521,7 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
     await waitUntil(
       () =>
         roomA.getUiSnapshot().slots[3] === null &&
-        roomA.getUiSnapshot().peers.some(
-          (p) => p.peerId === rawRoom.id && p.compatible === false
-        )
+        roomA.getUiSnapshot().peers.some((p) => p.peerId === rawRoom.id && p.compatible === false)
     )
 
     // 6. Departing peers leave zero zombies in peers Map
@@ -721,11 +719,10 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
       responseCodec: jsonCodec(isPingRes)
     })
     hangingRpc.handle(() => new Promise<PingRes>(() => {}))
-    await waitUntil(
-      () =>
-        roomA.getUiSnapshot().peers.some(
-          (p) => p.peerId === hangingRoom.id && p.role === 'player' && p.slot === 2
-        )
+    await waitUntil(() =>
+      roomA
+        .getUiSnapshot()
+        .peers.some((p) => p.peerId === hangingRoom.id && p.role === 'player' && p.slot === 2)
     )
 
     const timeoutPing = roomA.pingPeer(hangingRoom.id)
@@ -837,6 +834,97 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
     }
   })
 
+  it('caps pending combat queues, ignores combat events while spectating, guards double connect(), and deduplicates concurrent pollStats()', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const net = createLoopbackNetwork()
+    const invite = { room: 'di-combat-cap', mode: 'mqtt' as const }
+
+    const roomA = new NetWarsRoom(invite, 'Alpha', undefined, {
+      RTCPeerConnection: net.RTCPeerConnection,
+      signaling: net.signaling,
+      reloadState: null
+    })
+    const roomB = new NetWarsRoom(invite, 'Bravo', undefined, {
+      RTCPeerConnection: net.RTCPeerConnection,
+      signaling: net.signaling,
+      reloadState: null
+    })
+
+    try {
+      await Promise.all([roomA.connect(), roomB.connect()])
+      // Calling connect() a second time is a safe no-op (keeps original peerId & timers)
+      const originalPeerId = roomA.selfPeerId
+      await roomA.connect()
+      expect(roomA.selfPeerId).toBe(originalPeerId)
+
+      await waitUntil(
+        () => roomA.getUiSnapshot().peers.length === 1 && roomB.getUiSnapshot().peers.length === 1
+      )
+      await vi.advanceTimersByTimeAsync(360)
+
+      expect(roomA.claimSlot(0)).toBe(true)
+      roomB.startSpectating()
+      await waitUntil(
+        () =>
+          roomA.getUiSnapshot().peers[0]?.role === 'spectator' &&
+          roomB.getUiSnapshot().slots[0]?.name === 'Alpha'
+      )
+
+      // 1. Spectator ignores incoming combat events completely
+      roomA.sendOutgoingEvents(
+        [
+          {
+            victimPeerId: roomB.selfPeerId,
+            victimSlot: 1,
+            victimLifeId: 1,
+            powered: false
+          }
+        ],
+        [
+          {
+            ownerPeerId: roomB.selfPeerId,
+            ownerSlot: 1,
+            satId: 1,
+            action: 'shot'
+          }
+        ]
+      )
+      await flushAsync(8)
+      expect(roomB.drainIncomingEvents()).toEqual({ hits: [], sats: [] })
+
+      // 2. Active player caps pendingHits & pendingSats at 64 each under flood
+      roomB.releaseToLobby()
+      expect(roomB.claimSlot(1)).toBe(true)
+      await waitUntil(() => roomA.getUiSnapshot().slots[1]?.name === 'Bravo')
+
+      const hitBatch = Array.from({ length: 80 }, () => ({
+        victimPeerId: roomB.selfPeerId,
+        victimSlot: 1,
+        victimLifeId: 1,
+        powered: false
+      }))
+      const satBatch = Array.from({ length: 80 }, (_, idx) => ({
+        ownerPeerId: roomB.selfPeerId,
+        ownerSlot: 1,
+        satId: idx + 1,
+        action: 'shot' as const
+      }))
+      roomA.sendOutgoingEvents(hitBatch, satBatch)
+      await flushAsync(12)
+      const drained = roomB.drainIncomingEvents()
+      expect(drained.hits).toHaveLength(64)
+      expect(drained.sats).toHaveLength(64)
+
+      // 3. Concurrent pollStats() invocations are re-entrancy guarded and never throw
+      await Promise.all([roomA.pollStats(), roomA.pollStats()])
+      expect(roomA.getUiSnapshot().peers[0]?.route).toBe('direct')
+    } finally {
+      roomA.leave()
+      roomB.leave()
+      await flushAsync(8)
+    }
+  })
+
   it('excludes unused @dimchansky/meshpost subpaths (blob, manual) from the Rollup meshpost chunk', async () => {
     const output = await build({
       logLevel: 'silent',
@@ -848,9 +936,7 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
     })
     const bundles = Array.isArray(output) ? output : [output]
     const chunks = bundles.flatMap((b) => ('output' in b ? b.output : []))
-    const meshpostChunk = chunks.find(
-      (item) => item.type === 'chunk' && item.name === 'meshpost'
-    )
+    const meshpostChunk = chunks.find((item) => item.type === 'chunk' && item.name === 'meshpost')
     expect(meshpostChunk).toBeDefined()
     if (meshpostChunk && meshpostChunk.type === 'chunk') {
       const moduleIds = Object.keys(meshpostChunk.modules).map((id) => id.replaceAll('\\', '/'))

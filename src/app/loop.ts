@@ -76,6 +76,7 @@ const EMPTY_SPEAKERS: readonly string[] = Object.freeze([])
 
 export class GameLoop {
   private rafId: number | null = null
+  private running = false
   private lastTimestamp = 0
   private accumulator = 0
   private mpSession: MultiplayerLoopSession | null = null
@@ -108,17 +109,25 @@ export class GameLoop {
   }
 
   start(): void {
-    if (this.rafId !== null) return
+    if (this.running) return
+    this.running = true
     this.lastTimestamp = performance.now()
     this.accumulator = 0
     const tick = (now: number): void => {
-      this.frame(now)
-      this.rafId = window.requestAnimationFrame(tick)
+      this.rafId = null
+      try {
+        this.frame(now)
+      } finally {
+        if (this.running) {
+          this.rafId = window.requestAnimationFrame(tick)
+        }
+      }
     }
     this.rafId = window.requestAnimationFrame(tick)
   }
 
   stop(): void {
+    this.running = false
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId)
       this.rafId = null
@@ -191,9 +200,7 @@ export class GameLoop {
       this.touch.setDeathConfirmPrompt(canConfirmDeath ? 'continue' : 'none')
 
       const alpha =
-        this.campaign.phase === 'playing'
-          ? Math.max(0, Math.min(1, this.accumulator / STEP_MS))
-          : 1
+        this.campaign.phase === 'playing' ? Math.max(0, Math.min(1, this.accumulator / STEP_MS)) : 1
       this.renderer.renderWorld(
         this.campaign.prevWorld,
         this.campaign.world,

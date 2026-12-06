@@ -15,9 +15,7 @@ const IDENTITY_ORI: Orientation = {
   fwd: [0, 0, 1]
 }
 
-function makeStateMsg(
-  overrides: Partial<WireStateSnapshot> & { step: number }
-): WireStateSnapshot {
+function makeStateMsg(overrides: Partial<WireStateSnapshot> & { step: number }): WireStateSnapshot {
   return {
     slot: 1,
     status: 0,
@@ -157,8 +155,22 @@ describe('net/jitter PeerSnapshotBuffer & PeerInterpolationManager', () => {
       makeStateMsg({
         step: 10,
         shots: [
-          { shotId: 7, powered: true, exploding: false, lifeOrAge: 20, pos: [0, 0, 1000], vel: [0, 0, 200] },
-          { shotId: 8, powered: false, exploding: true, lifeOrAge: 2, pos: [10, 0, 500], vel: [0, 0, 0] }
+          {
+            shotId: 7,
+            powered: true,
+            exploding: false,
+            lifeOrAge: 20,
+            pos: [0, 0, 1000],
+            vel: [0, 0, 200]
+          },
+          {
+            shotId: 8,
+            powered: false,
+            exploding: true,
+            lifeOrAge: 2,
+            pos: [10, 0, 500],
+            vel: [0, 0, 0]
+          }
         ]
       }),
       2000
@@ -175,8 +187,22 @@ describe('net/jitter PeerSnapshotBuffer & PeerInterpolationManager', () => {
       makeStateMsg({
         step: 11,
         shots: [
-          { shotId: 7, powered: true, exploding: false, lifeOrAge: 19, pos: [0, 0, 1200], vel: [0, 0, 200] },
-          { shotId: 8, powered: false, exploding: true, lifeOrAge: 3, pos: [10, 0, 500], vel: [0, 0, 0] }
+          {
+            shotId: 7,
+            powered: true,
+            exploding: false,
+            lifeOrAge: 19,
+            pos: [0, 0, 1200],
+            vel: [0, 0, 200]
+          },
+          {
+            shotId: 8,
+            powered: false,
+            exploding: true,
+            lifeOrAge: 3,
+            pos: [10, 0, 500],
+            vel: [0, 0, 0]
+          }
         ]
       }),
       2055
@@ -187,7 +213,14 @@ describe('net/jitter PeerSnapshotBuffer & PeerInterpolationManager', () => {
       makeStateMsg({
         step: 12,
         shots: [
-          { shotId: 7, powered: true, exploding: false, lifeOrAge: 18, pos: [0, 0, 1400], vel: [0, 0, 200] }
+          {
+            shotId: 7,
+            powered: true,
+            exploding: false,
+            lifeOrAge: 18,
+            pos: [0, 0, 1400],
+            vel: [0, 0, 200]
+          }
         ]
       }),
       2110
@@ -201,5 +234,24 @@ describe('net/jitter PeerSnapshotBuffer & PeerInterpolationManager', () => {
 
     mgr.removePeer('p1')
     expect(mgr.samplePeer('p1')).toBeNull()
+  })
+
+  it('clamps transient pause jitter spikes so brief <5s tab hides do not peg delay at MAX_DELAY_STEPS', () => {
+    const buf = new PeerSnapshotBuffer(DEFAULT_STEP_MS)
+    let t = 1000
+    for (let step = 1; step <= 10; step++) {
+      buf.push('p', 'P', makeStateMsg({ step }), t)
+      t += DEFAULT_STEP_MS
+    }
+    // Simulate a 4-second pause followed by step 11 (stepDelta = 1, actualMs = 4000)
+    t += 4000
+    buf.push('p', 'P', makeStateMsg({ step: 11 }), t)
+
+    // After 25 clean frames (~1.4s), targetDelaySteps should already have decayed well below MAX_DELAY_STEPS (4.0)
+    for (let step = 12; step <= 36; step++) {
+      t += DEFAULT_STEP_MS
+      buf.push('p', 'P', makeStateMsg({ step }), t)
+    }
+    expect(buf.currentTargetDelaySteps).toBeLessThan(2.5)
   })
 })

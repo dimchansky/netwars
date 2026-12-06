@@ -105,6 +105,32 @@ describe('net/protocol codecs and schemas', () => {
     new DataView(badFloat.buffer).setFloat64(14, Number.NaN, true)
     expect(() => decodeState(badFloat)).toThrow()
 
+    // Adversarial DoS coordinates that would overflow toRaw64() (BigInt(Infinity)) must be rejected
+    const hugePos = new Uint8Array(valid)
+    new DataView(hugePos.buffer).setFloat64(14, 1e305, true)
+    expect(() => decodeState(hugePos)).toThrow()
+
+    const hugeSatPos = new Uint8Array(valid)
+    new DataView(hugeSatPos.buffer).setFloat64(71, 0x8000_0001, true)
+    expect(() => decodeState(hugeSatPos)).toThrow()
+
+    const hugeVel = new Uint8Array(valid)
+    new DataView(hugeVel.buffer).setFloat32(38, 2_000_000, true)
+    expect(() => decodeState(hugeVel)).toThrow()
+
+    // Unvalidated status / satKind bytes that would grant invisibility must be rejected
+    const badStatus = new Uint8Array(valid)
+    new DataView(badStatus.buffer).setInt8(2, 3)
+    expect(() => decodeState(badStatus)).toThrow()
+
+    const badStatusNeg = new Uint8Array(valid)
+    new DataView(badStatusNeg.buffer).setInt8(2, -2)
+    expect(() => decodeState(badStatusNeg)).toThrow()
+
+    const badSatKind = new Uint8Array(valid)
+    new DataView(badSatKind.buffer).setInt8(68, 5)
+    expect(() => decodeState(badSatKind)).toThrow()
+
     const badShots = new Uint8Array(valid)
     badShots[95] = 9 // > max 8 shots
     expect(() => decodeState(badShots)).toThrow()
@@ -152,13 +178,37 @@ describe('net/protocol codecs and schemas', () => {
     expect(isPilotPresence(null)).toBe(false)
     expect(isPilotPresence([])).toBe(false)
     expect(
-      isPilotPresence({ v: 0, hz: 18, name: 'A', role: 'lobby', slot: -1, claimSeq: 0, away: false })
+      isPilotPresence({
+        v: 0,
+        hz: 18,
+        name: 'A',
+        role: 'lobby',
+        slot: -1,
+        claimSeq: 0,
+        away: false
+      })
     ).toBe(false)
     expect(
-      isPilotPresence({ v: 2, hz: 256, name: 'A', role: 'lobby', slot: -1, claimSeq: 0, away: false })
+      isPilotPresence({
+        v: 2,
+        hz: 256,
+        name: 'A',
+        role: 'lobby',
+        slot: -1,
+        claimSeq: 0,
+        away: false
+      })
     ).toBe(false)
     expect(
-      isPilotPresence({ v: 2, hz: 18, name: '   ', role: 'lobby', slot: -1, claimSeq: 0, away: false })
+      isPilotPresence({
+        v: 2,
+        hz: 18,
+        name: '   ',
+        role: 'lobby',
+        slot: -1,
+        claimSeq: 0,
+        away: false
+      })
     ).toBe(false)
     expect(
       isPilotPresence({
@@ -172,10 +222,38 @@ describe('net/protocol codecs and schemas', () => {
       })
     ).toBe(false)
     expect(
-      isPilotPresence({ v: 2, hz: 18, name: 'A', role: 'player', slot: -1, claimSeq: 1, away: false })
+      isPilotPresence({
+        v: 2,
+        hz: 18,
+        name: 'A',
+        role: 'player',
+        slot: -1,
+        claimSeq: 1,
+        away: false
+      })
     ).toBe(false)
     expect(
-      isPilotPresence({ v: 2, hz: 18, name: 'A', role: 'player', slot: 4, claimSeq: 1, away: false })
+      isPilotPresence({
+        v: 2,
+        hz: 18,
+        name: 'A',
+        role: 'player',
+        slot: 4,
+        claimSeq: 1,
+        away: false
+      })
+    ).toBe(false)
+    // Player role MUST have claimSeq >= 1 (0 would unconditionally evict active incumbents)
+    expect(
+      isPilotPresence({
+        v: 2,
+        hz: 18,
+        name: 'A',
+        role: 'player',
+        slot: 0,
+        claimSeq: 0,
+        away: false
+      })
     ).toBe(false)
     expect(
       isPilotPresence({ v: 2, hz: 18, name: 'A', role: 'lobby', slot: 0, claimSeq: 1, away: false })
@@ -192,7 +270,15 @@ describe('net/protocol codecs and schemas', () => {
       })
     ).toBe(false)
     expect(
-      isPilotPresence({ v: 2, hz: 18, name: 'A', role: 'lobby', slot: -1, claimSeq: -1, away: false })
+      isPilotPresence({
+        v: 2,
+        hz: 18,
+        name: 'A',
+        role: 'lobby',
+        slot: -1,
+        claimSeq: -1,
+        away: false
+      })
     ).toBe(false)
     expect(
       isPilotPresence({ v: 2, hz: 18, name: 'A', role: 'lobby', slot: -1, claimSeq: 0, away: 1 })

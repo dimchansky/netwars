@@ -89,19 +89,11 @@ function cloneOrientation(o: Orientation): Orientation {
 }
 
 function lerpVec3(a: Vec3, b: Vec3, t: number): Vec3 {
-  return [
-    a[0] + (b[0] - a[0]) * t,
-    a[1] + (b[1] - a[1]) * t,
-    a[2] + (b[2] - a[2]) * t
-  ]
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
 function extrapVec3(pos: Vec3, vel: Vec3, dtSteps: number): Vec3 {
-  return [
-    pos[0] + vel[0] * dtSteps,
-    pos[1] + vel[1] * dtSteps,
-    pos[2] + vel[2] * dtSteps
-  ]
+  return [pos[0] + vel[0] * dtSteps, pos[1] + vel[1] * dtSteps, pos[2] + vel[2] * dtSteps]
 }
 
 function isNear(a: Vec3, b: Vec3, maxDist = MAX_INTERP_DIST): boolean {
@@ -179,7 +171,10 @@ export class PeerSnapshotBuffer {
       if (stepDelta > 0 && stepDelta <= 8) {
         const expectedMs = stepDelta * this.stepMs
         const actualMs = Math.max(0, nowMs - this.lastArrivedMs)
-        const instJitterSteps = Math.abs(actualMs - expectedMs) / this.stepMs
+        const instJitterSteps = Math.min(
+          MAX_DELAY_STEPS,
+          Math.abs(actualMs - expectedMs) / this.stepMs
+        )
         const alpha = instJitterSteps > this.jitterSteps ? 0.25 : 0.03
         this.jitterSteps += (instJitterSteps - this.jitterSteps) * alpha
         this.targetDelaySteps = clamp(

@@ -135,6 +135,7 @@ const STATS_POLL_MS = 1000
 const LIVENESS_TIMEOUT_MS = 4000
 const BUFFER_HIGH_BYTES = 8192
 const BUFFER_LOW_BYTES = 2048
+const MAX_PENDING_COMBAT_EVENTS = 64
 
 export interface RoomRuntimeDeps {
   RTCPeerConnection?: RTCPeerConnectionConstructor
@@ -214,6 +215,8 @@ export class NetWarsRoom {
   private readonly pendingSlotClears = new Map<string, Set<number>>()
   private readonly pendingDepartedPeers = new Set<string>()
   private pendingAwayClearSat = false
+  private connectStarted = false
+  private statsPolling = false
   private left = false
 
   onUpdate: (() => void) | null = null
@@ -279,7 +282,8 @@ export class NetWarsRoom {
     turnAccessKey?: string,
     customWsRelayUrl?: string
   ): Promise<void> {
-    if (this.left) return
+    if (this.left || this.connectStarted) return
+    this.connectStarted = true
     const rawPassword = this.invite.password?.trim() || undefined
     if (this.invite.mode !== 'tab' && rawPassword && !canUseWebCrypto()) {
       throw new Error(
@@ -321,11 +325,7 @@ export class NetWarsRoom {
     if (this.left || sessionAbort.signal.aborted) return
 
     const isTabMode = this.invite.mode === 'tab'
-    const usePassword = isTabMode
-      ? rawPassword
-      : canUseWebCrypto()
-        ? rawPassword
-        : undefined
+    const usePassword = isTabMode ? rawPassword : canUseWebCrypto() ? rawPassword : undefined
     this.encrypted = !isTabMode && Boolean(usePassword)
     this.privateTopic = !isTabMode && Boolean(this.invite.privateTopic && usePassword)
 
@@ -571,7 +571,7 @@ export class NetWarsRoom {
   sendOutgoingEvents(hits: readonly OutgoingHitEvent[], sats: readonly OutgoingSatEvent[]): void {
     if (!this.combatCh || this.selfRole !== 'player') return
     for (const h of hits) {
-      this.eventSeq = ((this.eventSeq + 1) >>> 0) || 1
+      this.eventSeq = (this.eventSeq + 1) >>> 0 || 1
       this.combatCh.send({
         kind: 'hit',
         eventSeq: this.eventSeq,
@@ -582,7 +582,7 @@ export class NetWarsRoom {
       })
     }
     for (const s of sats) {
-      this.eventSeq = ((this.eventSeq + 1) >>> 0) || 1
+      this.eventSeq = (this.eventSeq + 1) >>> 0 || 1
       this.combatCh.send({
         kind: 'sat',
         eventSeq: this.eventSeq,
@@ -1083,12 +1083,13 @@ export class NetWarsRoom {
     peer.lastHeardMs = performance.now()
     peer.silent = false
 
-    // Ignore combat events from non-slot-holders or while idling in Lobby
-    if (!peer.compatible || peer.role !== 'player' || peer.slot < 0 || this.selfRole === 'lobby') {
+    // Ignore combat events from non-slot-holders or while not an active player (lobby/spectator)
+    if (!peer.compatible || peer.role !== 'player' || peer.slot < 0 || this.selfRole !== 'player') {
       return
     }
 
     if (ev.kind === 'hit') {
+      if (this.pendingHits.length >= MAX_PENDING_COMBAT_EVENTS) return
       this.pendingHits.push({
         senderPeerId: from,
         senderName: peer.name,
@@ -1101,6 +1102,7 @@ export class NetWarsRoom {
       return
     }
 
+    if (this.pendingSats.length >= MAX_PENDING_COMBAT_EVENTS) return
     this.pendingSats.push({
       senderPeerId: from,
       eventSeq: ev.eventSeq,
@@ -1172,29 +1174,43 @@ export class NetWarsRoom {
 
   async pollStats(): Promise<void> {
     const room = this.room
-    if (!room || this.left || this.peers.size === 0) return
-    for (const peer of this.peers.values()) {
-      const stats = await room.getStats(peer.peerId)
-      if (this.left || this.room !== room) return
-      if (!stats) continue
-      const lastPingAt = this.lastPingRttAt.get(peer.peerId)
-      if (
-        stats.rttMs !== null &&
-        (peer.rttMs === null ||
-          lastPingAt === undefined ||
-          performance.now() - lastPingAt > LIVENESS_TIMEOUT_MS)
-      ) {
-        peer.rttMs = stats.rttMs
+    if (!room || this.left || this.statsPolling || this.peers.size === 0) return
+    this.statsPolling = true
+    try {
+      const snapshotPeers = Array.from(this.peers.values())
+      await Promise.allSettled(
+        snapshotPeers.map(async (peer) => {
+          let stats
+          try {
+            stats = await room.getStats(peer.peerId)
+          } catch {
+            return
+          }
+          if (this.left || this.room !== room || this.peers.get(peer.peerId) !== peer || !stats) {
+            return
+          }
+          const lastPingAt = this.lastPingRttAt.get(peer.peerId)
+          if (
+            stats.rttMs !== null &&
+            (peer.rttMs === null ||
+              lastPingAt === undefined ||
+              performance.now() - lastPingAt > LIVENESS_TIMEOUT_MS)
+          ) {
+            peer.rttMs = stats.rttMs
+          }
+          peer.route = stats.route
+          if (stats.bufferedUnreliable > BUFFER_HIGH_BYTES) {
+            peer.sendDivider = Math.min(4, peer.sendDivider * 2)
+          } else if (stats.bufferedUnreliable < BUFFER_LOW_BYTES && peer.sendDivider > 1) {
+            peer.sendDivider = Math.max(1, Math.floor(peer.sendDivider / 2))
+          }
+        })
+      )
+      if (!this.left && this.room === room) {
+        this.onUpdate?.()
       }
-      peer.route = stats.route
-      if (stats.bufferedUnreliable > BUFFER_HIGH_BYTES) {
-        peer.sendDivider = Math.min(4, peer.sendDivider * 2)
-      } else if (stats.bufferedUnreliable < BUFFER_LOW_BYTES && peer.sendDivider > 1) {
-        peer.sendDivider = Math.max(1, Math.floor(peer.sendDivider / 2))
-      }
-    }
-    if (!this.left && this.room === room) {
-      this.onUpdate?.()
+    } finally {
+      this.statsPolling = false
     }
   }
 }

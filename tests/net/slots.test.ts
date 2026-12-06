@@ -58,4 +58,20 @@ describe('net/slots Lamport slot arbitration', () => {
     reg.releasePeer('peer-2')
     expect(reg.getSlot(3)).toBeNull()
   })
+
+  it('rejects remote claimSeq < 1 and caps observeClock so 0xffff_ffff cannot saturate Lamport ordering', () => {
+    const reg = new SlotRegistry('peer-zzz')
+    expect(reg.claimLocal(0, 'Incumbent')).toBe(1)
+
+    // Forged claimSeq: 0 must NOT evict incumbent
+    const forged = reg.applyRemoteClaim('peer-aaa', 0, 0, 'Attacker')
+    expect(forged.selfEvicted).toBe(false)
+    expect(reg.getSlot(0)?.peerId).toBe('peer-zzz')
+
+    // Poisoned observeClock(0xffff_ffff) caps at 0x7fff_ffff so subsequent claims stay strictly monotonic
+    reg.observeClock(0xffff_ffff)
+    expect(reg.clock).toBe(0x7fff_ffff)
+    expect(reg.claimLocal(1, 'Incumbent')).toBe(0x8000_0000)
+    expect(reg.claimLocal(2, 'Incumbent')).toBe(0x8000_0001)
+  })
 })

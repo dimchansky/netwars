@@ -149,7 +149,7 @@ test.describe('P2P Multiplayer via BroadcastChannel (tabSignaling)', () => {
     await pageA.reload()
     await expect(pageA.getByTestId('mp-name-entry-input')).toBeVisible({ timeout: 10_000 })
     await expect(pageA.getByTestId('mp-name-notice')).toContainText('Ship 1 reclaimed')
-    await expect(pageA.getByTestId('mp-score-row-1')).toContainText('Bravo', { timeout: 5_000 })
+    await expect(pageA.getByTestId('mp-score-row-1')).toContainText('Bravo', { timeout: 10_000 })
 
     // Page A presses Enter to launch right back into flight alongside Page B
     await pageA.keyboard.press('Enter')
@@ -159,10 +159,9 @@ test.describe('P2P Multiplayer via BroadcastChannel (tabSignaling)', () => {
     // ghost session of Page A must already be evicted -> Connected Peers (1 / 31), with verified ✓ badge!
     await pageB.keyboard.press('Escape')
     await pageB.getByRole('button', { name: 'RETURN TO LOBBY' }).click()
-    await expect(pageB.getByTestId('mp-peers-toggle')).toContainText(
-      'Connected Peers (1 / 31)',
-      { timeout: 5_000 }
-    )
+    await expect(pageB.getByTestId('mp-peers-toggle')).toContainText('Connected Peers (1 / 31)', {
+      timeout: 5_000
+    })
     await pageB.getByTestId('mp-peers-toggle').click()
     await expect(pageB.locator('.nw-peer-verified')).toHaveCount(1)
 

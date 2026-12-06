@@ -15,6 +15,8 @@ export interface SlotHolder {
   claimSeq: number
 }
 
+const MAX_OBSERVED_CLOCK = 0x7fff_ffff
+
 export class SlotRegistry {
   private readonly slots: (SlotHolder | null)[] = [null, null, null, null]
   private lamportSeq = 0
@@ -27,7 +29,8 @@ export class SlotRegistry {
 
   observeClock(incomingSeq: number): void {
     if (!Number.isFinite(incomingSeq)) return
-    const clamped = Math.min(0xffff_fffe, Math.max(0, Math.floor(incomingSeq)))
+    // Cap remote-observed clocks at 2^31-1 so a poisoned 0xffff_ffff payload cannot saturate Lamport ordering.
+    const clamped = Math.min(MAX_OBSERVED_CLOCK, Math.max(0, Math.floor(incomingSeq)))
     if (clamped > this.lamportSeq) {
       this.lamportSeq = clamped
     }
@@ -71,7 +74,7 @@ export class SlotRegistry {
     userId: string | null = null
   ): { selfEvicted: boolean; winnerPeerId: string } {
     this.observeClock(claimSeq)
-    if (slot < 0 || slot > 3) {
+    if (slot < 0 || slot > 3 || !Number.isInteger(claimSeq) || claimSeq < 1) {
       return { selfEvicted: false, winnerPeerId: '' }
     }
 
@@ -89,8 +92,7 @@ export class SlotRegistry {
     }
 
     const remoteWins =
-      claimSeq < current.claimSeq ||
-      (claimSeq === current.claimSeq && peerId < current.peerId)
+      claimSeq < current.claimSeq || (claimSeq === current.claimSeq && peerId < current.peerId)
 
     if (remoteWins) {
       const selfEvicted = current.peerId === this.selfPeerId

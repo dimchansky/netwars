@@ -16,6 +16,10 @@ export const PROTO_VERSION = 2
 
 export const MSG_STATE = 1
 
+/** Signed 32-bit NetWars world space bound: keeps `x * LVEC_SCALE (65536)` safely below `Number.MAX_SAFE_INTEGER`. */
+const MAX_WIRE_POS = 0x8000_0000
+const MAX_WIRE_VEL = 1_000_000
+
 export type PeerRole = 'lobby' | 'player' | 'spectator'
 
 export interface PilotPresence {
@@ -40,7 +44,7 @@ export function isPilotPresence(value: unknown): value is PilotPresence {
   if (
     typeof r.claimSeq !== 'number' ||
     !Number.isInteger(r.claimSeq) ||
-    r.claimSeq < 0 ||
+    (r.role === 'player' ? r.claimSeq < 1 : r.claimSeq < 0) ||
     r.claimSeq > 0xffff_ffff
   ) {
     return false
@@ -239,6 +243,9 @@ export function decodeState(bytes: Uint8Array): WireStateSnapshot {
     throw new Error(`Invalid slot: ${slot}`)
   }
   const status = dv.getInt8(o++)
+  if (status !== -1 && status !== 0 && status !== 1 && status !== 2) {
+    throw new Error(`Invalid ship status: ${status}`)
+  }
   const flags = dv.getUint8(o++)
   const lifeId = dv.getUint16(o, true)
   o += 2
@@ -247,26 +254,49 @@ export function decodeState(bytes: Uint8Array): WireStateSnapshot {
   const score = dv.getUint32(o, true)
   o += 4
 
-  const pos: Vec3 = [dv.getFloat64(o, true), dv.getFloat64(o + 8, true), dv.getFloat64(o + 16, true)]
+  const pos: Vec3 = [
+    dv.getFloat64(o, true),
+    dv.getFloat64(o + 8, true),
+    dv.getFloat64(o + 16, true)
+  ]
   o += 24
   const vel: Vec3 = [dv.getFloat32(o, true), dv.getFloat32(o + 4, true), dv.getFloat32(o + 8, true)]
   o += 12
-  if (!isFiniteVec3(pos) || !isFiniteVec3(vel)) {
-    throw new Error('Non-finite ship kinematics')
+  if (!isValidWirePos(pos) || !isValidWireVel(vel)) {
+    throw new Error('Out-of-bounds ship kinematics')
   }
 
-  const fwd: [number, number, number] = [dv.getInt16(o, true), dv.getInt16(o + 2, true), dv.getInt16(o + 4, true)]
-  const right: [number, number, number] = [dv.getInt16(o + 6, true), dv.getInt16(o + 8, true), dv.getInt16(o + 10, true)]
-  const up: [number, number, number] = [dv.getInt16(o + 12, true), dv.getInt16(o + 14, true), dv.getInt16(o + 16, true)]
+  const fwd: [number, number, number] = [
+    dv.getInt16(o, true),
+    dv.getInt16(o + 2, true),
+    dv.getInt16(o + 4, true)
+  ]
+  const right: [number, number, number] = [
+    dv.getInt16(o + 6, true),
+    dv.getInt16(o + 8, true),
+    dv.getInt16(o + 10, true)
+  ]
+  const up: [number, number, number] = [
+    dv.getInt16(o + 12, true),
+    dv.getInt16(o + 14, true),
+    dv.getInt16(o + 16, true)
+  ]
   o += 18
 
   const satKind = dv.getInt8(o++)
+  if (satKind < 0 || satKind > 4) {
+    throw new Error(`Invalid satellite kind: ${satKind}`)
+  }
   const satId = dv.getUint16(o, true)
   o += 2
-  const satPos: Vec3 = [dv.getFloat64(o, true), dv.getFloat64(o + 8, true), dv.getFloat64(o + 16, true)]
+  const satPos: Vec3 = [
+    dv.getFloat64(o, true),
+    dv.getFloat64(o + 8, true),
+    dv.getFloat64(o + 16, true)
+  ]
   o += 24
-  if (!isFiniteVec3(satPos)) {
-    throw new Error('Non-finite satellite coordinates')
+  if (!isValidWirePos(satPos)) {
+    throw new Error('Out-of-bounds satellite coordinates')
   }
 
   const shotCount = dv.getUint8(o++)
@@ -279,12 +309,20 @@ export function decodeState(bytes: Uint8Array): WireStateSnapshot {
     o += 2
     const sf = dv.getUint8(o++)
     const lifeOrAge = dv.getUint8(o++)
-    const sPos: Vec3 = [dv.getFloat64(o, true), dv.getFloat64(o + 8, true), dv.getFloat64(o + 16, true)]
+    const sPos: Vec3 = [
+      dv.getFloat64(o, true),
+      dv.getFloat64(o + 8, true),
+      dv.getFloat64(o + 16, true)
+    ]
     o += 24
-    const sVel: Vec3 = [dv.getFloat32(o, true), dv.getFloat32(o + 4, true), dv.getFloat32(o + 8, true)]
+    const sVel: Vec3 = [
+      dv.getFloat32(o, true),
+      dv.getFloat32(o + 4, true),
+      dv.getFloat32(o + 8, true)
+    ]
     o += 12
-    if (!isFiniteVec3(sPos) || !isFiniteVec3(sVel)) {
-      throw new Error('Non-finite shot kinematics')
+    if (!isValidWirePos(sPos) || !isValidWireVel(sVel)) {
+      throw new Error('Out-of-bounds shot kinematics')
     }
     shots.push({
       shotId,
@@ -320,6 +358,24 @@ export const stateCodec: Codec<WireStateSnapshot> = {
   decode: decodeState
 }
 
-function isFiniteVec3(v: Vec3): boolean {
-  return Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2])
+function isValidWirePos(v: Vec3): boolean {
+  return (
+    Number.isFinite(v[0]) &&
+    Number.isFinite(v[1]) &&
+    Number.isFinite(v[2]) &&
+    Math.abs(v[0]) <= MAX_WIRE_POS &&
+    Math.abs(v[1]) <= MAX_WIRE_POS &&
+    Math.abs(v[2]) <= MAX_WIRE_POS
+  )
+}
+
+function isValidWireVel(v: Vec3): boolean {
+  return (
+    Number.isFinite(v[0]) &&
+    Number.isFinite(v[1]) &&
+    Number.isFinite(v[2]) &&
+    Math.abs(v[0]) <= MAX_WIRE_VEL &&
+    Math.abs(v[1]) <= MAX_WIRE_VEL &&
+    Math.abs(v[2]) <= MAX_WIRE_VEL
+  )
 }
