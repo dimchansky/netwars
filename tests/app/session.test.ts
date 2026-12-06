@@ -11,6 +11,7 @@ import {
 } from '../../src/app/session'
 import { defaultSettings, type UserSettings } from '../../src/app/settings'
 import type { InviteParams } from '../../src/net/invite'
+import type { MicStatus } from '@dimchansky/meshpost/voice'
 import { NetWarsRoom, type RoomUiSnapshot } from '../../src/net/room'
 import { projectVoiceView } from '../../src/net/room-voice'
 import { createLoopbackNetwork } from '../helpers/rtc-loopback'
@@ -43,12 +44,14 @@ interface StubRoomRecord {
   resolveConnect: () => void
   rejectConnect: (err: Error) => void
   setRole: (role: 'lobby' | 'player' | 'spectator', slot?: number) => void
+  setMicStatus: (status: MicStatus) => void
 }
 
 function makeRoomSnapshot(
   invite: InviteParams,
   selfRole: 'lobby' | 'player' | 'spectator',
-  selfSlot: number
+  selfSlot: number,
+  micStatus: MicStatus = 'off'
 ): RoomUiSnapshot {
   return {
     roomName: invite.room,
@@ -71,7 +74,7 @@ function makeRoomSnapshot(
     peers: [],
     notice: null,
     voice: projectVoiceView({
-      micStatus: 'off',
+      micStatus,
       micError: null,
       autoplayBlocked: false,
       deafened: false,
@@ -94,6 +97,7 @@ function createStubRoom(
   let rejectConnect!: (err: Error) => void
   let role: 'lobby' | 'player' | 'spectator' = 'lobby'
   let slot = -1
+  let micStatus: MicStatus = 'off'
 
   const record: StubRoomRecord = {
     room: null as unknown as SessionRoomPort,
@@ -109,13 +113,16 @@ function createStubRoom(
     setRole: (nextRole, nextSlot = -1) => {
       role = nextRole
       slot = nextSlot
+    },
+    setMicStatus: (nextStatus) => {
+      micStatus = nextStatus
     }
   }
 
   const voice: SessionRoomVoicePort = {
     getView: () =>
       projectVoiceView({
-        micStatus: 'off',
+        micStatus,
         micError: null,
         autoplayBlocked: false,
         deafened: false,
@@ -165,7 +172,7 @@ function createStubRoom(
     leave: () => {
       record.leaveCount += 1
     },
-    getUiSnapshot: () => makeRoomSnapshot(invite, role, slot),
+    getUiSnapshot: () => makeRoomSnapshot(invite, role, slot, micStatus),
     setPlayerName: vi.fn(),
     claimSlot: (s: number) => {
       role = 'player'
@@ -212,7 +219,6 @@ function createHarness(opts?: {
   let nowMs = 10_000
   let currentHash = opts?.hash ?? ''
   let menuUtilityFocused = false
-  let editingOverlayInput = false
   const replacedHashes: Array<string | null> = []
   const createdRooms: StubRoomRecord[] = []
   const savedSettings: UserSettings[] = []
@@ -305,13 +311,8 @@ function createHarness(opts?: {
     handleMenuConfirm: vi.fn(() => ui.menuConfirmResult),
     setPointerLockBanner: vi.fn(),
     setContextLostBanner: vi.fn(),
-    updateMpNameEntryScores: vi.fn(() => true),
-    updateMpPeersUi: vi.fn(() => true),
-    updateMpFlightMenuUi: vi.fn(() => true),
-    updateMpVoiceUi: vi.fn(),
-    requestRenderOrDefer: vi.fn(),
-    syncMicSelectValue: vi.fn(),
-    refreshAudioInputDevices: vi.fn(() => Promise.resolve())
+    syncMultiplayer: vi.fn(),
+    syncVoiceDevice: vi.fn()
   }
 
   const loop = {
@@ -364,7 +365,6 @@ function createHarness(opts?: {
         replacedHashes.push(h)
         currentHash = h ?? ''
       },
-      isEditingOverlayInput: () => editingOverlayInput,
       isMenuUtilityFocused: () => menuUtilityFocused
     }
   })
@@ -400,9 +400,6 @@ function createHarness(opts?: {
     },
     setMenuUtilityFocused(v: boolean) {
       menuUtilityFocused = v
-    },
-    setEditingOverlayInput(v: boolean) {
-      editingOverlayInput = v
     }
   }
 }
@@ -555,6 +552,40 @@ describe('AppSession state machine', () => {
       expect(h.session.getActiveRoom()).toBeNull()
       expect(h.session.getMpState()?.connecting).toBe(false)
       expect(h.session.getMpState()?.error).toBe('room-2 failed')
+    })
+
+    it('forwards room.onUpdate, voice.onUpdate (micJustWentLive transitions), and voice.onDeviceSync through the narrow UI port', async () => {
+      const h = createHarness()
+      await h.session.joinMultiplayerRoom({ room: 'sync-room', mode: 'mqtt' })
+      const rec = h.createdRooms[0]!
+
+      // room.onUpdate -> syncMultiplayer('room')
+      rec.room.onUpdate?.()
+      expect(h.ui.syncMultiplayer).toHaveBeenCalledWith('room')
+
+      // voice.onUpdate: off -> requesting -> live sets micJustWentLive=true; muted -> live sets micJustWentLive=false
+      vi.mocked(h.ui.syncMultiplayer).mockClear()
+      rec.setMicStatus('requesting')
+      rec.room.voice.onUpdate?.()
+      expect(h.ui.syncMultiplayer).toHaveBeenLastCalledWith('voice', { micJustWentLive: false })
+
+      rec.setMicStatus('live')
+      rec.room.voice.onUpdate?.()
+      expect(h.ui.syncMultiplayer).toHaveBeenLastCalledWith('voice', { micJustWentLive: true })
+
+      rec.setMicStatus('muted')
+      rec.room.voice.onUpdate?.()
+      expect(h.ui.syncMultiplayer).toHaveBeenLastCalledWith('voice', { micJustWentLive: false })
+
+      rec.setMicStatus('live')
+      rec.room.voice.onUpdate?.()
+      expect(h.ui.syncMultiplayer).toHaveBeenLastCalledWith('voice', { micJustWentLive: false })
+
+      // voice.onDeviceSync persists voiceDeviceId WITHOUT calling switchMicDevice, and syncs UI picker
+      rec.room.voice.onDeviceSync?.('usb-mic-1')
+      expect(h.session.getSettings().voiceDeviceId).toBe('usb-mic-1')
+      expect(rec.room.voice.switchMicDevice).not.toHaveBeenCalled()
+      expect(h.ui.syncVoiceDevice).toHaveBeenCalledWith('usb-mic-1')
     })
   })
 

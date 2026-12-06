@@ -2,8 +2,19 @@ import { describe, expect, it } from 'vitest'
 import { defaultSettings, loadSettings } from '../../src/app/settings'
 import { MODELS, type ModelName } from '../../src/assets/models'
 import { KeyboardInput } from '../../src/input/keyboard'
+import type { RoomUiSnapshot } from '../../src/net/room'
+import { projectVoiceView } from '../../src/net/room-voice'
 import { computeModelRadius } from '../../src/render/meshes'
-import { formatKeyCodes } from '../../src/ui/screens'
+import {
+  computeMpFlightMenuStructureKey,
+  computeMpLobbyStructureKey
+} from '../../src/ui/mp-views'
+import {
+  filterAudioInputDevices,
+  formatKeyCodes,
+  formatPeerVoiceBadge,
+  formatSignalingBadge
+} from '../../src/ui/screens'
 
 describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
   it('computes positive finite bounding radii for all 22 models', () => {
@@ -144,5 +155,122 @@ describe('Authentic 3D Menu Helpers & Keyboard Guards', () => {
         value: origStorage
       })
     }
+  })
+
+  it('formats voice badges, filters OS pseudo-aliases, formats signaling badges, and computes stable MP view structure keys', () => {
+    const voice = projectVoiceView({
+      micStatus: 'live',
+      micError: null,
+      autoplayBlocked: false,
+      deafened: false,
+      volume: 1,
+      deviceId: null,
+      selfSpeaking: false,
+      remotePeers: ['p1', 'p2', 'p3'],
+      speakingPeers: ['p1', 'p2'],
+      mutedPeers: ['p2'],
+      peerVolumes: {}
+    })
+    expect(formatPeerVoiceBadge('p1', voice)).toBe(' ● SPEAKING')
+    expect(formatPeerVoiceBadge('p2', voice)).toBe(' 🔇 MUTED')
+    expect(formatPeerVoiceBadge('p3', voice)).toBe(' 🎤')
+    expect(formatPeerVoiceBadge('p4', voice)).toBe('')
+
+    const filtered = filterAudioInputDevices([
+      { deviceId: 'default', label: 'Default Mic', groupId: 'g0' },
+      { deviceId: 'communications', label: 'Comms Mic', groupId: 'g0' },
+      { deviceId: '', label: 'Blank', groupId: '' },
+      { deviceId: 'mic-a', label: 'USB Mic', groupId: 'g1' },
+      { deviceId: 'mic-b', label: '', groupId: 'g2' }
+    ])
+    expect(filtered).toEqual([
+      { deviceId: 'mic-a', label: 'USB Mic' },
+      { deviceId: 'mic-b', label: 'Microphone 2' }
+    ])
+
+    const badge = formatSignalingBadge('online', [
+      { transport: 'tabs', state: 'online' },
+      { transport: 'mqtt', host: 'broker.test', state: 'online' },
+      { transport: 'nostr', host: 'relay.test', state: 'connecting', reason: 'timeout' }
+    ])
+    expect(badge.text).toBe('SIGNAL: ONLINE (MQTT)')
+    expect(badge.title).toContain('MQTT (broker.test): online')
+    expect(badge.title).toContain('NOSTR (relay.test): connecting — timeout')
+
+    const baseSnap: RoomUiSnapshot = {
+      roomName: 'arena-9',
+      selfPeerId: 'self',
+      selfUserId: null,
+      signalingMode: 'mqtt',
+      signalingState: 'online',
+      signalingTransports: [],
+      encrypted: true,
+      privateTopic: false,
+      turnStatus: 'off',
+      turnMessage: null,
+      stepRateHz: 18,
+      stepRateLocked: true,
+      discoveryReady: true,
+      selfRole: 'lobby',
+      selfSlot: -1,
+      slots: [null, null, null, null],
+      slotScores: [0, 0, 0, 0],
+      peers: [
+        {
+          peerId: 'p1',
+          name: 'Alpha',
+          userId: 'uid-1',
+          role: 'player',
+          slot: 0,
+          lastClaimSeq: 1,
+          away: false,
+          silent: false,
+          compatible: true,
+          incompatibleReason: null,
+          route: 'direct',
+          rttMs: 25,
+          clockOffsetMs: 0,
+          lastHeardMs: 1000,
+          lastStateStep: 10,
+          lastScore: 0,
+          sendDivider: 1
+        }
+      ],
+      notice: null,
+      voice
+    }
+
+    // Live metric changes (RTT / signalingState / away) keep Lobby structure key identical (in-place patch!)
+    const key1 = computeMpLobbyStructureKey({ error: null, inviteUrl: '#room=arena-9' }, baseSnap, true)
+    const key2 = computeMpLobbyStructureKey(
+      { error: null, inviteUrl: '#room=arena-9' },
+      {
+        ...baseSnap,
+        signalingState: 'connecting',
+        peers: [{ ...baseSnap.peers[0]!, rttMs: 99, away: true }]
+      },
+      true
+    )
+    expect(key2).toBe(key1)
+
+    // Expanding/collapsing Connected Peers or peer name/list changes invalidate structure key (rebuild)
+    const keyCollapsed = computeMpLobbyStructureKey(
+      { error: null, inviteUrl: '#room=arena-9' },
+      baseSnap,
+      false
+    )
+    expect(keyCollapsed).not.toBe(key1)
+
+    const fmKey1 = computeMpFlightMenuStructureKey(baseSnap)
+    const fmKey2 = computeMpFlightMenuStructureKey({
+      ...baseSnap,
+      peers: [{ ...baseSnap.peers[0]!, rttMs: 120 }]
+    })
+    const fmKeyRenamed = computeMpFlightMenuStructureKey({
+      ...baseSnap,
+      peers: [{ ...baseSnap.peers[0]!, name: 'Alpha2' }]
+    })
+    expect(fmKey2).toBe(fmKey1)
+    expect(fmKeyRenamed).not.toBe(fmKey1)
   })
 })

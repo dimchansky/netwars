@@ -90,13 +90,8 @@ export type SessionUiPort = Pick<
   | 'handleMenuConfirm'
   | 'setPointerLockBanner'
   | 'setContextLostBanner'
-  | 'updateMpNameEntryScores'
-  | 'updateMpPeersUi'
-  | 'updateMpFlightMenuUi'
-  | 'updateMpVoiceUi'
-  | 'requestRenderOrDefer'
-  | 'syncMicSelectValue'
-  | 'refreshAudioInputDevices'
+  | 'syncMultiplayer'
+  | 'syncVoiceDevice'
 >
 
 export type SessionRoomVoicePort = Pick<
@@ -167,7 +162,6 @@ export interface AppSessionEnv {
   getLocationHref: () => string
   getLocationHash: () => string
   replaceHash: (hash: string | null) => void
-  isEditingOverlayInput: () => boolean
   isMenuUtilityFocused: () => boolean
 }
 
@@ -230,15 +224,6 @@ function defaultEnv(): AppSessionEnv {
           window.location.pathname + window.location.search
         )
       }
-    },
-    isEditingOverlayInput: () => {
-      if (typeof document === 'undefined') return false
-      const active = document.activeElement
-      return (
-        active instanceof HTMLInputElement &&
-        (active.type === 'text' || active.type === 'password' || active.type === 'url') &&
-        active.closest('.nw-overlay-root') !== null
-      )
     },
     isMenuUtilityFocused: () => {
       if (typeof document === 'undefined') return false
@@ -528,19 +513,7 @@ export class AppSession {
       this.mpUi.snapshot = snap
       this.mpUi.inviteUrl = buildInviteUrl(this.env.getLocationHref(), room.invite)
       this.touch.setVoiceState(snap.voice.micStatus)
-      if (this.mpUi.view === 'name_entry' && !this.ui.hasOpenModal) {
-        if (!this.ui.updateMpNameEntryScores(snap)) {
-          this.ui.render()
-        }
-      } else if (this.mpUi.view === 'lobby' && !this.ui.hasOpenModal) {
-        if (!this.env.isEditingOverlayInput() && !this.ui.updateMpPeersUi(snap)) {
-          this.ui.requestRenderOrDefer()
-        }
-      } else if (this.mpUi.view === 'flight_menu' && !this.ui.hasOpenModal) {
-        if (!this.ui.updateMpFlightMenuUi(snap)) {
-          this.ui.requestRenderOrDefer()
-        }
-      }
+      this.ui.syncMultiplayer('room')
     }
 
     room.voice.onUpdate = () => {
@@ -549,13 +522,10 @@ export class AppSession {
       this.mpUi.snapshot = snap
       const nextMicStatus = snap.voice.micStatus
       this.touch.setVoiceState(nextMicStatus)
-      if ((lastMicStatus === 'off' || lastMicStatus === 'requesting') && nextMicStatus === 'live') {
-        void this.ui.refreshAudioInputDevices()
-      }
+      const micJustWentLive =
+        (lastMicStatus === 'off' || lastMicStatus === 'requesting') && nextMicStatus === 'live'
       lastMicStatus = nextMicStatus
-      if (!this.ui.hasOpenModal) {
-        this.ui.updateMpVoiceUi(snap)
-      }
+      this.ui.syncMultiplayer('voice', { micJustWentLive })
     }
 
     room.voice.onDeviceSync = (deviceId) => {
@@ -564,7 +534,7 @@ export class AppSession {
       if (this.settings.voiceDeviceId !== nextId) {
         this.applySettings({ ...this.settings, voiceDeviceId: nextId }, { skipMicSwitch: true })
       }
-      this.ui.syncMicSelectValue(nextId)
+      this.ui.syncVoiceDevice(nextId)
     }
 
     room.onSlotEvicted = () => {
