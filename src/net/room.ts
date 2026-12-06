@@ -53,7 +53,12 @@ import {
   type RoomStepRateHz,
   type SignalingMode
 } from './invite'
-import { consumeReloadState, saveReloadState, type SavedReloadState } from './reclaim'
+import {
+  clearReloadState,
+  consumeReloadState,
+  saveReloadState,
+  type SavedReloadState
+} from './reclaim'
 import { RoomVoiceController, type VoiceView } from './room-voice'
 import {
   createTransportTracker,
@@ -206,7 +211,9 @@ export class NetWarsRoom {
 
   private pendingHits: IncomingHitEvent[] = []
   private pendingSats: IncomingSatEvent[] = []
-  private activeWorld: MultiplayerWorldState | null = null
+  private readonly pendingSlotClears = new Map<string, Set<number>>()
+  private readonly pendingDepartedPeers = new Set<string>()
+  private pendingAwayClearSat = false
   private left = false
 
   onUpdate: (() => void) | null = null
@@ -423,10 +430,6 @@ export class NetWarsRoom {
     this.onUpdate?.()
   }
 
-  attachWorld(world: MultiplayerWorldState | null): void {
-    this.activeWorld = world
-  }
-
   setPlayerName(name: string): void {
     this.selfName = name.trim().slice(0, 16) || 'Pilot'
     this.slots?.updateHolderName(this.selfPeerId, this.selfName)
@@ -537,13 +540,12 @@ export class NetWarsRoom {
     if (this.selfSlot >= 0 && this.slots) {
       this.slots.releaseSlot(this.selfPeerId, this.selfSlot)
     }
+    this.clearPersistedReloadState()
     this.selfSlot = -1
     this.selfRole = 'lobby'
     this.selfScore = 0
     this.selfAway = false
-    this.activeWorld = null
-    this.pendingHits = []
-    this.pendingSats = []
+    this.resetWorldSyncQueues()
     this.interp.clear()
     this.syncSelfPresence()
     this.onUpdate?.()
@@ -552,14 +554,8 @@ export class NetWarsRoom {
   setAway(away: boolean): void {
     if (this.selfAway === away) return
     this.selfAway = away
-    if (this.activeWorld) {
-      this.activeWorld.away = away
-      if (away) {
-        this.activeWorld.satellite = null
-        this.activeWorld.player.statusOut = 2
-      } else if (this.activeWorld.player.shields > 0) {
-        this.activeWorld.player.statusOut = 0
-      }
+    if (away && this.selfRole !== 'lobby') {
+      this.pendingAwayClearSat = true
     }
     this.syncSelfPresence()
   }
@@ -749,7 +745,7 @@ export class NetWarsRoom {
       this.statsTimer = null
     }
     this.clearDiscoveryTimers()
-    this.pendingReload = null
+    this.clearPersistedReloadState()
     this.sessionAbort?.abort()
     this.sessionAbort = null
     this.room?.leave()
@@ -764,13 +760,11 @@ export class NetWarsRoom {
     this.peers.clear()
     this.hydratedPeers.clear()
     this.busyUnreliable.clear()
-    this.pendingHits = []
-    this.pendingSats = []
+    this.resetWorldSyncQueues()
     this.interp.clear()
     this.selfScore = 0
     this.notice = null
     this.noticeCode = null
-    this.activeWorld = null
   }
 
   /** Advance the per-peer interpolation clocks once per rAF frame (using performance.now()). */
@@ -779,10 +773,59 @@ export class NetWarsRoom {
   }
 
   /**
-   * Sync buffered/interpolated peer states into `world.peers` once per local simulation tick
-   * so hitboxes match the rendered ships and no mid-frame mutations occur.
+   * Apply queued peer departures, slot-tenure resets, away toggles, and buffered/interpolated
+   * peer snapshots strictly on the 18.2 Hz simulation tick seam (zero async mid-frame mutations).
    */
-  syncInterpolatedPeersToWorld(world: MultiplayerWorldState): void {
+  syncWorld(world: MultiplayerWorldState): void {
+    if (this.pendingDepartedPeers.size > 0) {
+      for (const peerId of this.pendingDepartedPeers) {
+        for (let slot = 0; slot < 4; slot++) {
+          if (world.peers[slot]?.peerId === peerId) {
+            world.peers[slot] = null
+          }
+        }
+        delete world.seenEvents[`hit:${peerId}`]
+        delete world.seenEvents[`sat:${peerId}`]
+        delete world.collectedPeerSats[peerId]
+      }
+      this.pendingDepartedPeers.clear()
+    }
+
+    if (this.pendingSlotClears.size > 0) {
+      for (const [peerId, slots] of this.pendingSlotClears) {
+        for (const slot of slots) {
+          if (world.peers[slot]?.peerId === peerId) {
+            world.peers[slot] = null
+          }
+        }
+        delete world.collectedPeerSats[peerId]
+      }
+      this.pendingSlotClears.clear()
+    }
+
+    if (this.pendingAwayClearSat) {
+      world.satellite = null
+      this.pendingAwayClearSat = false
+    }
+    if (world.away !== this.selfAway) {
+      world.away = this.selfAway
+      if (this.selfAway) {
+        world.satellite = null
+        world.player.statusOut = 2
+      } else {
+        world.player.statusOut = world.player.shields > 0 ? 0 : 1
+      }
+    }
+
+    for (let slot = 0; slot < 4; slot++) {
+      const existing = world.peers[slot]
+      if (!existing) continue
+      const peer = this.peers.get(existing.peerId)
+      if (!peer || !peer.compatible || peer.role !== 'player' || peer.slot !== slot) {
+        world.peers[slot] = null
+      }
+    }
+
     for (const peer of this.peers.values()) {
       if (!peer.compatible || peer.role !== 'player' || peer.slot < 0 || peer.slot > 3) continue
       const sampled = this.interp.samplePeer(peer.peerId)
@@ -852,12 +895,29 @@ export class NetWarsRoom {
     this.presence.set(this.buildSelfPresence())
   }
 
-  private clearPeerSlotFromWorld(peerId: string, slot: number): void {
-    if (!this.activeWorld || slot < 0 || slot > 3) return
-    if (this.activeWorld.peers[slot]?.peerId === peerId) {
-      this.activeWorld.peers[slot] = null
+  private clearPersistedReloadState(): void {
+    this.pendingReload = null
+    if (!(this.deps && 'reloadState' in this.deps)) {
+      clearReloadState()
     }
-    delete this.activeWorld.collectedPeerSats[peerId]
+  }
+
+  private resetWorldSyncQueues(): void {
+    this.pendingHits = []
+    this.pendingSats = []
+    this.pendingSlotClears.clear()
+    this.pendingDepartedPeers.clear()
+    this.pendingAwayClearSat = false
+  }
+
+  private queuePeerSlotClear(peerId: string, slot: number): void {
+    if (this.selfRole === 'lobby' || slot < 0 || slot > 3) return
+    let slots = this.pendingSlotClears.get(peerId)
+    if (!slots) {
+      slots = new Set<number>()
+      this.pendingSlotClears.set(peerId, slots)
+    }
+    slots.add(slot)
   }
 
   private handlePeerJoin(peerId: string): void {
@@ -887,7 +947,6 @@ export class NetWarsRoom {
   }
 
   private handlePeerLeave(peerId: string): void {
-    const peer = this.peers.get(peerId)
     this.peers.delete(peerId)
     this.hydratedPeers.delete(peerId)
     this.busyUnreliable.delete(peerId)
@@ -895,14 +954,9 @@ export class NetWarsRoom {
     this.lastPingRttAt.delete(peerId)
     this.slots?.releasePeer(peerId)
     this.interp.removePeer(peerId)
-
-    if (this.activeWorld) {
-      if (peer && peer.slot >= 0 && peer.slot <= 3 && this.activeWorld.peers[peer.slot]?.peerId === peerId) {
-        this.activeWorld.peers[peer.slot] = null
-      }
-      delete this.activeWorld.seenEvents[`hit:${peerId}`]
-      delete this.activeWorld.seenEvents[`sat:${peerId}`]
-      delete this.activeWorld.collectedPeerSats[peerId]
+    this.pendingSlotClears.delete(peerId)
+    if (this.selfRole !== 'lobby') {
+      this.pendingDepartedPeers.add(peerId)
     }
     if (this.peers.size === 0 && this.selfRole === 'lobby') {
       this.stepRateLocked = false
@@ -944,7 +998,7 @@ export class NetWarsRoom {
     if (!next) {
       this.slots?.releasePeer(peerId)
       this.interp.removePeer(peerId)
-      this.clearPeerSlotFromWorld(peerId, prevSlot)
+      this.queuePeerSlotClear(peerId, prevSlot)
       this.clearPeerSlotState(peer, 'lobby', true)
       this.onUpdate?.()
       return
@@ -963,7 +1017,7 @@ export class NetWarsRoom {
       this.clearPeerSlotState(peer, 'lobby', false)
       this.slots?.releasePeer(peerId)
       this.interp.removePeer(peerId)
-      this.clearPeerSlotFromWorld(peerId, prevSlot)
+      this.queuePeerSlotClear(peerId, prevSlot)
       this.tryResolveDiscoveryReady(false)
       this.onUpdate?.()
       return
@@ -988,12 +1042,12 @@ export class NetWarsRoom {
             this.clearPeerSlotState(evictedPeer, 'lobby', true)
           }
           this.interp.removePeer(prevHolder.peerId)
-          this.clearPeerSlotFromWorld(prevHolder.peerId, next.slot)
+          this.queuePeerSlotClear(prevHolder.peerId, next.slot)
         }
 
         const tenureChanged = peer.slot !== next.slot || peer.lastClaimSeq !== next.claimSeq
         if (tenureChanged) {
-          this.clearPeerSlotFromWorld(peerId, prevSlot)
+          this.queuePeerSlotClear(peerId, prevSlot)
           peer.lastScore = 0
           peer.lastStateStep = 0
           this.interp.removePeer(peerId)
@@ -1003,7 +1057,7 @@ export class NetWarsRoom {
         peer.lastClaimSeq = next.claimSeq
         this.slots.updateHolderName(peerId, peer.name)
       } else {
-        this.clearPeerSlotFromWorld(peerId, prevSlot)
+        this.queuePeerSlotClear(peerId, prevSlot)
         this.clearPeerSlotState(peer, 'lobby', false)
         this.interp.removePeer(peerId)
       }
@@ -1011,7 +1065,7 @@ export class NetWarsRoom {
         this.handleSelfEvicted(next.slot, peer.name)
       }
     } else {
-      this.clearPeerSlotFromWorld(peerId, prevSlot)
+      this.queuePeerSlotClear(peerId, prevSlot)
       this.clearPeerSlotState(peer, next.role === 'spectator' ? 'spectator' : 'lobby', false)
       this.interp.removePeer(peerId)
       this.slots?.observeClock(next.claimSeq)
@@ -1086,13 +1140,12 @@ export class NetWarsRoom {
   }
 
   private handleSelfEvicted(slot: number, winnerName: string): void {
+    this.clearPersistedReloadState()
     this.selfRole = 'lobby'
     this.selfSlot = -1
     this.selfScore = 0
     this.selfAway = false
-    this.activeWorld = null
-    this.pendingHits = []
-    this.pendingSats = []
+    this.resetWorldSyncQueues()
     this.interp.clear()
     this.noticeCode = null
     this.notice = `Slot ${slot + 1} was claimed first by ${winnerName}. Returned to lobby.`

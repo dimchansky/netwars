@@ -16,6 +16,7 @@ import {
   type PingReq,
   type PingRes
 } from '../../src/net/protocol'
+import { RELOAD_STATE_STORAGE_KEY, saveReloadState } from '../../src/net/reclaim'
 import { NetWarsRoom } from '../../src/net/room'
 import { createLoopbackNetwork } from '../helpers/rtc-loopback'
 
@@ -81,9 +82,6 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
 
     // Broadcast flight state & combat hit from A -> B
     const worldA = createMultiplayerWorld(roomA.selfPeerId, 0, false, 'Maverick')
-    const worldB = createMultiplayerWorld(roomB.selfPeerId, 1, false, 'Iceman')
-    roomA.attachWorld(worldA)
-    roomB.attachWorld(worldB)
 
     worldA.step = 5
     worldA.player.score = 250
@@ -378,8 +376,6 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
     expect(roomA.claimSlot(0)).toBe(true)
     const worldA = createMultiplayerWorld(roomA.selfPeerId, 0, false, 'Alpha')
     const worldB = createMultiplayerWorld(roomB.selfPeerId, -1, true, 'Bravo')
-    roomA.attachWorld(worldA)
-    roomB.attachWorld(worldB)
     roomB.startSpectating()
     await waitUntil(() => roomB.getUiSnapshot().slots[0]?.name === 'Alpha')
 
@@ -388,13 +384,25 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
     roomA.broadcastState(worldA)
     await waitUntil(() => roomB.getUiSnapshot().slotScores[0] === 500)
     roomB.advancePeerInterpolation(performance.now())
-    roomB.syncInterpolatedPeersToWorld(worldB)
+    roomB.syncWorld(worldB)
     expect(worldB.peers[0]?.peerId).toBe(roomA.selfPeerId)
     worldB.collectedPeerSats[roomA.selfPeerId] = [1]
 
     // 2. Live setPlayerName() and setAway() keep slot & claimSeq unchanged -> score & lastStateStep preserved!
+    //    Also verify setAway(true) does NOT mutate worldA mid-frame, and syncWorld(worldA) clears
+    //    worldA.satellite + reconciles worldA.away and statusOut (away=2, live=0, dead=1).
+    worldA.satellite = {
+      kind: 1,
+      satId: 7,
+      pos: [10, 20, 30],
+      ori: { fwd: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0] },
+      displayExponent: 0,
+      exploding: false
+    }
     roomA.setPlayerName('AlphaPrime')
     roomA.setAway(true)
+    expect(worldA.satellite).not.toBeNull() // No async mid-frame mutation!
+    expect(worldA.away).toBe(false)
     await waitUntil(
       () =>
         roomB.getUiSnapshot().peers[0]?.name === 'AlphaPrime' &&
@@ -402,17 +410,45 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
     )
     expect(roomB.getUiSnapshot().slotScores[0]).toBe(500)
     expect(roomB.getUiSnapshot().peers[0]?.lastStateStep).toBe(1200)
+    // Tick while away: clears satellite, sets away=true and statusOut=2
+    roomA.syncWorld(worldA)
+    expect(worldA.satellite).toBeNull()
+    expect(worldA.away).toBe(true)
+    expect(worldA.player.statusOut).toBe(2)
+
+    // Return from away with shields > 0: sets away=false and statusOut=0
     roomA.setAway(false)
     await waitUntil(() => roomB.getUiSnapshot().peers[0]?.away === false)
     expect(roomB.getUiSnapshot().slotScores[0]).toBe(500)
     expect(roomB.getUiSnapshot().peers[0]?.lastStateStep).toBe(1200)
+    roomA.syncWorld(worldA)
+    expect(worldA.away).toBe(false)
+    expect(worldA.player.statusOut).toBe(0)
+
+    // Return from away while dead (shields <= 0): reconciles statusOut=1
+    const origShields = worldA.player.shields
+    worldA.player.shields = 0
+    roomA.setAway(true)
+    roomA.syncWorld(worldA)
+    expect(worldA.away).toBe(true)
+    expect(worldA.player.statusOut).toBe(2)
+    roomA.setAway(false)
+    roomA.syncWorld(worldA)
+    expect(worldA.away).toBe(false)
+    expect(worldA.player.statusOut).toBe(1)
+    worldA.player.shields = origShields
+    worldA.player.statusOut = 0
 
     // 3. True coalesced same-slot re-claim (claimSlot(0) directly while holding Slot 0 -> claimSeq 1 -> 2
-    //    with NO intermediate 'lobby' frame!): Peer B resets lastStateStep, world slot & collectedPeerSats!
+    //    with NO intermediate 'lobby' frame!): Peer B queues reset and applies it strictly in syncWorld!
     expect(roomA.claimSlot(0)).toBe(true)
     await waitUntil(() => roomB.getUiSnapshot().slots[0]?.claimSeq === 2)
     expect(roomB.getUiSnapshot().slotScores[0]).toBe(0)
     expect(roomB.getUiSnapshot().peers[0]?.lastStateStep).toBe(0)
+    // World is untouched asynchronously until tick-boundary syncWorld() runs:
+    expect(worldB.peers[0]?.peerId).toBe(roomA.selfPeerId)
+    expect(worldB.collectedPeerSats[roomA.selfPeerId]).toEqual([1])
+    roomB.syncWorld(worldB)
     expect(worldB.peers[0]).toBeNull()
     expect(worldB.collectedPeerSats[roomA.selfPeerId]).toBeUndefined()
     worldA.step = 1
@@ -718,6 +754,87 @@ describe('NetWarsRoom multi-peer constructor DI & subpath tree-shaking', () => {
     skewedRoom.leave()
     roomB.leave()
     await flushAsync(8)
+  })
+
+  it('queues peer departure world cleanup for syncWorld() and owns persisted reload-state clearing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const net = createLoopbackNetwork()
+    const invite = { room: 'di-tick-seam', mode: 'mqtt' as const }
+
+    const map = new Map<string, string>()
+    const fakeSession = {
+      get length() {
+        return map.size
+      },
+      clear: () => map.clear(),
+      getItem: (k: string) => map.get(k) ?? null,
+      key: (i: number) => [...map.keys()][i] ?? null,
+      removeItem: (k: string) => map.delete(k),
+      setItem: (k: string, v: string) => map.set(k, v)
+    } as Storage
+    const origSession = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: fakeSession })
+    try {
+      const roomA = new NetWarsRoom(invite, 'Alpha', undefined, {
+        RTCPeerConnection: net.RTCPeerConnection,
+        signaling: net.signaling,
+        reloadState: null
+      })
+      const roomB = new NetWarsRoom(invite, 'Bravo', undefined, {
+        RTCPeerConnection: net.RTCPeerConnection,
+        signaling: net.signaling
+      })
+
+      await Promise.all([roomA.connect(), roomB.connect()])
+      await waitUntil(
+        () => roomA.getUiSnapshot().peers.length === 1 && roomB.getUiSnapshot().peers.length === 1
+      )
+      await vi.advanceTimersByTimeAsync(360)
+
+      expect(roomA.claimSlot(0)).toBe(true)
+      roomB.startSpectating()
+      await waitUntil(() => roomB.getUiSnapshot().slots[0]?.name === 'Alpha')
+
+      const peerAId = roomA.selfPeerId
+      const worldA = createMultiplayerWorld(peerAId, 0, false, 'Alpha')
+      const worldB = createMultiplayerWorld(roomB.selfPeerId, -1, true, 'Bravo')
+      worldA.step = 5
+      roomA.broadcastState(worldA)
+      await flushAsync(8)
+      roomB.advancePeerInterpolation(performance.now())
+      roomB.syncWorld(worldB)
+      expect(worldB.peers[0]?.peerId).toBe(peerAId)
+      worldB.seenEvents[`hit:${peerAId}`] = [1]
+      worldB.seenEvents[`sat:${peerAId}`] = [2]
+      worldB.collectedPeerSats[peerAId] = [3]
+
+      // Leaving roomA with injected reloadState: null leaves sessionStorage untouched
+      saveReloadState({ room: invite.room, role: 'spectator', slot: -1, clock: 1 }, fakeSession)
+      roomA.leave()
+      expect(fakeSession.getItem(RELOAD_STATE_STORAGE_KEY)).not.toBeNull()
+
+      await waitUntil(() => roomB.getUiSnapshot().peers.length === 0)
+      // Departure does not mutate worldB before syncWorld(), then clears slot & seenEvents on tick
+      expect(worldB.peers[0]?.peerId).toBe(peerAId)
+      roomB.syncWorld(worldB)
+      expect(worldB.peers[0]).toBeNull()
+      expect(worldB.seenEvents[`hit:${peerAId}`]).toBeUndefined()
+      expect(worldB.seenEvents[`sat:${peerAId}`]).toBeUndefined()
+      expect(worldB.collectedPeerSats[peerAId]).toBeUndefined()
+
+      // releaseToLobby() on roomB (non-injected reloadState) clears persisted sessionStorage entry
+      roomB.releaseToLobby()
+      expect(fakeSession.getItem(RELOAD_STATE_STORAGE_KEY)).toBeNull()
+
+      // leave() also clears persisted sessionStorage entry
+      saveReloadState({ room: invite.room, role: 'spectator', slot: -1, clock: 2 }, fakeSession)
+      roomB.leave()
+      expect(fakeSession.getItem(RELOAD_STATE_STORAGE_KEY)).toBeNull()
+      await flushAsync(8)
+    } finally {
+      if (origSession) Object.defineProperty(globalThis, 'sessionStorage', origSession)
+      else delete (globalThis as { sessionStorage?: unknown }).sessionStorage
+    }
   })
 
   it('excludes unused @dimchansky/meshpost subpaths (blob, manual) from the Rollup meshpost chunk', async () => {

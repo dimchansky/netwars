@@ -220,7 +220,7 @@ export class GameLoop {
       steps += 1
 
       session.prevWorld = structuredClone(session.world)
-      session.room.syncInterpolatedPeersToWorld(session.world)
+      session.room.syncWorld(session.world)
       const keys = session.menuOpen ? EMPTY_KEYS : this.readKeys()
       const steer = session.menuOpen ? DISABLED_STEER : this.readSteering()
       this.lastSteer = steer

@@ -361,7 +361,6 @@ function enterMultiplayerFlight(): void {
     isSpectator,
     settings.playerName || 'Pilot'
   )
-  mpRoom.attachWorld(world)
   mpSession = {
     room: mpRoom,
     world,
@@ -380,7 +379,6 @@ function enterMultiplayerFlight(): void {
 }
 
 function returnToMultiplayerLobby(): void {
-  clearReloadState()
   loop.setMultiplayerSession(null)
   mpSession = null
   if (mpRoom) {
@@ -395,7 +393,6 @@ function returnToMultiplayerLobby(): void {
 }
 
 function leaveMultiplayerRoom(): void {
-  clearReloadState()
   loop.setMultiplayerSession(null)
   mpSession = null
   mpRoom?.leave()
@@ -410,7 +407,6 @@ function leaveMultiplayerRoom(): void {
 }
 
 function reconnectToLobby(reason: string): void {
-  clearReloadState()
   if (!mpRoom) return
   const invite = { ...mpRoom.invite }
   void joinMultiplayerRoom(invite, reason)
@@ -538,7 +534,6 @@ const ui = new GameUi(
       }
     },
     onMpReleaseToLobby() {
-      clearReloadState()
       if (!mpRoom || !mpUi) return
       mpRoom.releaseToLobby()
       mpUi.view = 'lobby'
@@ -687,7 +682,6 @@ keyboard.onEscapeKey = () => {
   }
   if (mpUi) {
     if (mpUi.view === 'name_entry') {
-      clearReloadState()
       if (mpRoom) {
         mpRoom.releaseToLobby()
         mpUi.view = 'lobby'
