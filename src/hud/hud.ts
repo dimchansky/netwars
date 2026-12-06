@@ -21,8 +21,8 @@ import {
   type MultiplayerWorldState
 } from '../core/multiplayer'
 import { computeRadarBlip } from '../core/radar'
-import type { VoiceSnapshot } from '@dimchansky/meshpost/voice'
 import type { SinglePlayerWorldState } from '../core/types'
+import type { VoiceView } from '../net/room-voice'
 import type { GraphicsMode } from '../render/meshes'
 
 export interface HudRenderOptions {
@@ -44,7 +44,7 @@ export interface MpHudRenderOptions {
   mouseY: number
   roomName: string
   peerRttMs?: readonly (number | null)[]
-  voice?: VoiceSnapshot
+  voice?: VoiceView
   extraSpeakers?: readonly string[]
   insetLeft?: number
   insetRight?: number
@@ -816,21 +816,20 @@ export class CockpitHud {
     }
 
     // Compact live player scoreboard
-    const speakingSet = opts.voice ? new Set(opts.voice.speakingPeers) : null
-    const mutedSet = opts.voice ? new Set(opts.voice.mutedPeers) : null
-    const deafened = Boolean(opts.voice?.deafened)
+    const voice = opts.voice
+    const deafened = Boolean(voice?.deafened)
     ctx.font = `600 ${Math.max(11, Math.round(10.5 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
     for (let slot = 0; slot < 4; slot++) {
       if (!state.spectator && slot === state.mySlot) {
-        const prefix = opts.voice?.selfSpeaking ? '● ' : ''
+        const prefix = voice?.selfSpeaking ? '● ' : ''
         ctx.fillStyle = colHi
         ctx.fillText(`${prefix}P${slot + 1} ${state.name} (YOU): ${state.player.score}`, rightX, y)
         y += fontSize * 1.25
       } else {
         const p = state.peers[slot]
         if (p) {
-          const isMuted = mutedSet?.has(p.peerId) ?? false
-          const prefix = !deafened && !isMuted && speakingSet?.has(p.peerId) ? '● ' : ''
+          const isMuted = voice?.mutedPeerSet.has(p.peerId) ?? false
+          const prefix = voice?.audibleSpeakingSet.has(p.peerId) ? '● ' : ''
           const rtt = opts.peerRttMs?.[slot]
           const rttTag = rtt !== null && rtt !== undefined ? ` [${rtt}ms]` : ''
           ctx.fillStyle = ega(MP_SLOT_RADAR_COLORS[slot] ?? 10)

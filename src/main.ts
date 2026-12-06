@@ -72,11 +72,11 @@ const touch = new TouchControls(root, {
 
 function toggleMultiplayerMic(): void {
   if (!mpRoom) return
-  const status = mpRoom.getVoiceSnapshot().micStatus
+  const status = mpRoom.voice.getView().micStatus
   if (status === 'off' || status === 'error') {
     mouse.exitLock()
   }
-  void mpRoom.toggleMic()
+  void mpRoom.voice.toggleMic()
 }
 
 gyro.onPermissionChange = () => {
@@ -111,9 +111,9 @@ function applySettings(next: UserSettings, opts?: { skipMicSwitch?: boolean }): 
   audio.setVolume(settings.soundVolume)
   keyboard.setBindings(settings.keyBindings)
   keyboard.setVoiceKeyCodes(settings.voiceKeyCodes)
-  mpRoom?.setVoiceConfig(settings.voiceVolume, settings.voiceDeafened)
+  mpRoom?.voice.setConfig(settings.voiceVolume, settings.voiceDeafened)
   if (!opts?.skipMicSwitch && settings.voiceDeviceId !== prevVoiceDeviceId) {
-    void mpRoom?.switchMicDevice(settings.voiceDeviceId || null)
+    void mpRoom?.voice.switchMicDevice(settings.voiceDeviceId || null)
   }
   mouse.setMode(settings.controlMode)
   mouse.setSensitivity(settings.mouseSensitivity)
@@ -139,7 +139,7 @@ function syncCaptureState(): void {
   keyboard.setFlightActive(inFlight)
   mouse.setFlightActive(inFlight && !touchEnabled)
   touch.setFlightState(inFlight, inMpFlight, Boolean(mpSession?.world.spectator))
-  touch.setVoiceState(mpRoom?.getVoiceSnapshot().micStatus ?? 'off')
+  touch.setVoiceState(mpRoom?.voice.getView().micStatus ?? 'off')
   mobile.setFlightActive(inFlight)
   audio.setPaused(!mpUi && campaign.phase === 'paused')
   ui.setPointerLockBanner(
@@ -238,7 +238,7 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     deviceId: settings.voiceDeviceId || null
   })
   mpRoom = room
-  let lastMicStatus = room.getVoiceSnapshot().micStatus
+  let lastMicStatus = room.voice.getView().micStatus
 
   room.onUpdate = () => {
     if (mpRoom !== room || !mpUi) return
@@ -266,7 +266,7 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     }
   }
 
-  room.onVoiceUpdate = () => {
+  room.voice.onUpdate = () => {
     if (mpRoom !== room || !mpUi) return
     const snap = room.getUiSnapshot()
     mpUi.snapshot = snap
@@ -281,7 +281,7 @@ async function joinMultiplayerRoom(invite: InviteParams, noticeOverride?: string
     }
   }
 
-  room.onVoiceDeviceSync = (deviceId) => {
+  room.voice.onDeviceSync = (deviceId) => {
     if (mpRoom !== room) return
     const nextId = deviceId ?? ''
     if (settings.voiceDeviceId !== nextId) {
@@ -572,17 +572,17 @@ const ui = new GameUi(
       toggleMultiplayerMic()
     },
     onMpStopMic() {
-      mpRoom?.stopMic()
+      mpRoom?.voice.stopMic()
     },
     onMpUnlockVoice() {
       audio.unlock()
-      mpRoom?.unlockVoicePlayback()
+      mpRoom?.voice.unlockPlayback()
     },
     onMpSetPeerMuted(peerId: string, muted: boolean) {
-      mpRoom?.setPeerMuted(peerId, muted)
+      mpRoom?.voice.setPeerMuted(peerId, muted)
     },
     onMpSetPeerVolume(peerId: string, volume: number) {
-      mpRoom?.setPeerVolume(peerId, volume)
+      mpRoom?.voice.setPeerVolume(peerId, volume)
     },
     onMpSwitchMicDevice(deviceId: string) {
       applySettings({ ...settings, voiceDeviceId: deviceId })
@@ -847,7 +847,7 @@ window.addEventListener('pageshow', (e) => {
 
 window.addEventListener('pagehide', (e) => {
   if (e.persisted) {
-    mpRoom?.stopMic()
+    mpRoom?.voice.stopMic()
   } else {
     mpRoom?.saveReloadStateOnPageHide()
   }

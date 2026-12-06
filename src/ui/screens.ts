@@ -43,10 +43,10 @@ import {
   listAudioInputs,
   onAudioInputsChange,
   type AudioInputDevice,
-  type MicStatus,
-  type VoiceSnapshot
+  type MicStatus
 } from '@dimchansky/meshpost/voice'
 import type { PeerInfo, RoomUiSnapshot } from '../net/room'
+import type { VoiceView } from '../net/room-voice'
 import type { SignalingTransportStatus } from '../net/signaling'
 import type { MenuModelSlot } from '../render/renderer'
 
@@ -163,11 +163,11 @@ function formatMicLabel(status: MicStatus, upper = false): string {
   return `${prefix}: OFF`
 }
 
-/** Format a peer's inline voice badge while suppressing speaking when muted or deafened. */
-export function formatPeerVoiceBadge(peerId: string, voice: VoiceSnapshot): string {
-  if (voice.mutedPeers.includes(peerId)) return ' 🔇 MUTED'
-  if (!voice.deafened && voice.speakingPeers.includes(peerId)) return ' ● SPEAKING'
-  if (voice.remotePeers.includes(peerId)) return ' 🎤'
+/** Format a peer's inline voice badge using the authoritative VoiceView projection. */
+export function formatPeerVoiceBadge(peerId: string, voice: VoiceView): string {
+  if (voice.mutedPeerSet.has(peerId)) return ' 🔇 MUTED'
+  if (voice.audibleSpeakingSet.has(peerId)) return ' ● SPEAKING'
+  if (voice.remotePeerSet.has(peerId)) return ' 🎤'
   return ''
 }
 
@@ -704,9 +704,8 @@ export class GameUi {
       }
     }
     if (this.mpPeerAudioEls.size > 0) {
-      const mutedSet = new Set(v.mutedPeers)
       for (const [peerId, controls] of this.mpPeerAudioEls.entries()) {
-        const isMuted = mutedSet.has(peerId)
+        const isMuted = v.mutedPeerSet.has(peerId)
         controls.muteBtn.textContent = isMuted ? 'Unmute' : 'Mute'
         controls.muteBtn.classList.toggle('nw-btn-hi', isMuted)
         controls.muteBtn.setAttribute('aria-pressed', isMuted ? 'true' : 'false')
@@ -1673,7 +1672,6 @@ export class GameUi {
           el('div', 'nw-hint', 'No other pilots in this room yet. Share the invite link!')
         )
       } else {
-        const mutedSet = new Set(snap.voice.mutedPeers)
         const list = el('div', 'nw-mp-peer-list')
         for (const p of snap.peers) {
           const card = el('div', 'nw-mp-peer-card')
@@ -1722,7 +1720,7 @@ export class GameUi {
           meta.appendChild(pingBtn)
           card.appendChild(meta)
 
-          const isMuted = mutedSet.has(p.peerId)
+          const isMuted = snap.voice.mutedPeerSet.has(p.peerId)
           const audioRow = el('div', 'nw-mp-peer-audio')
           const muteBtn = el(
             'button',
@@ -2010,7 +2008,6 @@ export class GameUi {
       const pilotsSection = el('div', 'nw-mp-flight-pilots-wrap')
       pilotsSection.appendChild(el('div', 'nw-section-label', `Room Pilots (${snap.peers.length})`))
       const pilotsList = el('div', 'nw-mp-flight-pilots')
-      const mutedSet = new Set(snap.voice.mutedPeers)
       for (const p of snap.peers) {
         const row = el('div', 'nw-mp-flight-pilot-row')
         const info = el('div', 'nw-mp-flight-pilot-info')
@@ -2022,7 +2019,7 @@ export class GameUi {
         row.appendChild(info)
 
         const controls = el('div', 'nw-mp-flight-pilot-controls')
-        const isMuted = mutedSet.has(p.peerId)
+        const isMuted = snap.voice.mutedPeerSet.has(p.peerId)
         const muteBtn = el(
           'button',
           `nw-btn nw-btn-sm nw-peer-mute-btn${isMuted ? ' nw-btn-hi' : ''}`,

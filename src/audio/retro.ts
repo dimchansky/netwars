@@ -13,14 +13,43 @@
  */
 
 import { PIT_CLOCK_HZ, SOUND_TABLES, SOUND_TICK_HZ } from '../assets/sounds'
-import type { AudioBackend } from './backend'
-import { getIosAudioSessionType, setIosAudioSessionType } from './session'
 
 const TICK_SEC = 1 / SOUND_TICK_HZ // ~0.0549254 s
 const BASE_GAIN = 0.16
 const PENDING_TTL_MS = 500
 
-export class RetroAudioBackend implements AudioBackend {
+type IosAudioSessionType =
+  | 'auto'
+  | 'playback'
+  | 'transient'
+  | 'transient-solo'
+  | 'ambient'
+  | 'play-and-record'
+
+interface NavigatorWithAudioSession {
+  audioSession?: {
+    type: IosAudioSessionType
+  }
+}
+
+function getIosAudioSession(): { type: IosAudioSessionType } | null {
+  if (typeof navigator === 'undefined') return null
+  const session = (navigator as unknown as NavigatorWithAudioSession).audioSession
+  return session && typeof session === 'object' ? session : null
+}
+
+function ensurePlaybackAudioSession(): void {
+  try {
+    const session = getIosAudioSession()
+    if (session && session.type !== 'playback' && session.type !== 'play-and-record') {
+      session.type = 'playback'
+    }
+  } catch {
+    // Ignore restricted navigator.audioSession access
+  }
+}
+
+export class RetroAudioBackend {
   private ctx: AudioContext | null = null
   private activeOsc: OscillatorNode | null = null
   private activeGain: GainNode | null = null
@@ -36,10 +65,7 @@ export class RetroAudioBackend implements AudioBackend {
 
   unlock(): void {
     if (typeof window === 'undefined' || !this.enabled) return
-    const curSession = getIosAudioSessionType()
-    if (curSession !== 'playback' && curSession !== 'play-and-record') {
-      setIosAudioSessionType('playback')
-    }
+    ensurePlaybackAudioSession()
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ??

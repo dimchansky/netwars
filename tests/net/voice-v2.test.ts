@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createIdentity } from '@dimchansky/meshpost/identity'
 import type { VoiceSnapshot } from '@dimchansky/meshpost/voice'
-import { selectExtraSpeakers } from '../../src/app/loop'
 import { applyRemotePeerSnapshot, createMultiplayerWorld } from '../../src/core/multiplayer'
 import { CockpitHud } from '../../src/hud/hud'
 import { NetWarsRoom } from '../../src/net/room'
@@ -9,9 +8,11 @@ import {
   clearPeerVoicePrefs,
   loadPeerVoicePref,
   MAX_SAVED_VOICE_PREFS,
+  projectVoiceView,
   savePeerVoicePref,
+  selectExtraSpeakers,
   VOICE_PREFS_STORAGE_KEY
-} from '../../src/net/voice-prefs'
+} from '../../src/net/room-voice'
 import { filterAudioInputDevices, formatPeerVoiceBadge } from '../../src/ui/screens'
 import { createLoopbackNetwork } from '../helpers/rtc-loopback'
 
@@ -185,9 +186,19 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
       signaling: net.signaling
     })
     const syncedDevices: (string | null)[] = []
-    roomA.onVoiceDeviceSync = (deviceId) => {
+    roomA.voice.onDeviceSync = (deviceId) => {
       syncedDevices.push(deviceId)
     }
+
+    // Pre-attach getView() caches cleanly and invalidates on setConfig/switchMicDevice
+    const preView1 = roomA.voice.getView()
+    expect(roomA.voice.getView()).toBe(preView1)
+    roomA.voice.setConfig(0.8, true)
+    const preView2 = roomA.voice.getView()
+    expect(preView2).not.toBe(preView1)
+    expect(preView2.volume).toBeCloseTo(0.8, 5)
+    expect(preView2.deafened).toBe(true)
+    roomA.voice.setConfig(1, false)
 
     await Promise.all([roomA.connect(), roomB.connect()])
     await waitUntil(
@@ -196,9 +207,11 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
 
     // 1. Initial toggleMic() with saved unplugged device uses Meshpost 0.6.0 fallbackToDefaultOnNotFound
     //    within the same epoch (zero 'error' flash) and syncs saved device back to null.
-    const status1 = await roomA.toggleMic()
+    const status1 = await roomA.voice.toggleMic()
     expect(status1).toBe('live')
-    expect(roomA.getVoiceSnapshot().micError).toBeNull()
+    const liveView = roomA.voice.getView()
+    expect(roomA.voice.getView()).toBe(liveView)
+    expect(liveView.micError).toBeNull()
     expect(syncedDevices).toEqual([null])
     expect(requestedDevices).toEqual(['unplugged-mic', undefined])
 
@@ -208,89 +221,90 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     const replacesBeforeSwap = net.getReplaceTrackCount()
 
     // 2. Live switchMicDevice('usb-mic-2') uses replaceTrack with ZERO new SDP offers!
-    const status2 = await roomA.switchMicDevice('usb-mic-2')
+    const status2 = await roomA.voice.switchMicDevice('usb-mic-2')
     expect(status2).toBe('live')
     await flushAsync(8)
     expect(net.getOfferCount()).toBe(offersBeforeSwap)
     expect(net.getReplaceTrackCount()).toBeGreaterThan(replacesBeforeSwap)
 
     // 3. Explicit live switchMicDevice('unplugged-mic') keeps 'usb-mic-2' live (zero renegotiation),
-    //    surfaces micError 'not-found', and rolls back selection via onVoiceDeviceSync('usb-mic-2').
-    const status3 = await roomA.switchMicDevice('unplugged-mic')
+    //    surfaces micError 'not-found', and rolls back selection via onDeviceSync('usb-mic-2').
+    const status3 = await roomA.voice.switchMicDevice('unplugged-mic')
     expect(status3).toBe('live')
-    expect(roomA.getVoiceSnapshot().micError?.code).toBe('not-found')
-    expect(roomA.getVoiceSnapshot().deviceId).toBe('usb-mic-2')
+    expect(roomA.voice.getView().micError?.code).toBe('not-found')
+    expect(roomA.voice.getView().deviceId).toBe('usb-mic-2')
     expect(syncedDevices).toEqual([null, 'usb-mic-2'])
     expect(net.getOfferCount()).toBe(offersBeforeSwap)
 
     // 4. In-flight switch cancellation: switch to slow-mic then quickly back to usb-mic-2 must NOT early-return!
     pendingGate = { resolve: () => {} }
-    const slowSwitch = roomA.switchMicDevice('slow-mic')
-    const cancelBack = roomA.switchMicDevice('usb-mic-2')
+    const slowSwitch = roomA.voice.switchMicDevice('slow-mic')
+    const cancelBack = roomA.voice.switchMicDevice('usb-mic-2')
     pendingGate.resolve()
     await Promise.all([slowSwitch, cancelBack])
-    expect(roomA.getVoiceSnapshot().deviceId).toBe('usb-mic-2')
+    expect(roomA.voice.getView().deviceId).toBe('usb-mic-2')
     pendingGate = null
 
     // 5. Meshpost 0.6.0 switchDevice() in 'error' state clears micError and transitions to 'off'
-    //    without calling getUserMedia or firing onVoiceDeviceSync.
-    roomA.stopMic()
-    await roomA.switchMicDevice(null)
+    //    without calling getUserMedia or firing onDeviceSync.
+    roomA.voice.stopMic()
+    await roomA.voice.switchMicDevice(null)
     failDefault = true
-    const errStatus = await roomA.toggleMic()
+    const errStatus = await roomA.voice.toggleMic()
     expect(errStatus).toBe('error')
-    expect(roomA.getVoiceSnapshot().micError?.code).toBe('not-found')
+    expect(roomA.voice.getView().micError?.code).toBe('not-found')
     failDefault = false
 
     const reqsBefore = requestedDevices.length
     const syncsBefore = syncedDevices.length
-    const afterSelect = await roomA.switchMicDevice('valid-mic-3')
+    const afterSelect = await roomA.voice.switchMicDevice('valid-mic-3')
     expect(afterSelect).toBe('off')
-    expect(roomA.getVoiceSnapshot().micError).toBeNull()
-    expect(roomA.getVoiceSnapshot().deviceId).toBe('valid-mic-3')
+    expect(roomA.voice.getView().micError).toBeNull()
+    expect(roomA.voice.getView().deviceId).toBe('valid-mic-3')
     expect(syncedDevices.length).toBe(syncsBefore)
     expect(requestedDevices.length).toBe(reqsBefore)
 
     // Subsequent toggleMic() acquires the newly selected valid device cleanly
-    expect(await roomA.toggleMic()).toBe('live')
+    expect(await roomA.voice.toggleMic()).toBe('live')
     expect(requestedDevices[requestedDevices.length - 1]).toBe('valid-mic-3')
 
     // 6. 'requesting'-state switchMicDevice('dead-b') triggers acquireMic() with fallbackToDefaultOnNotFound
-    roomA.stopMic()
+    roomA.voice.stopMic()
     failDevices = new Set(['dead-b'])
     pendingGate = { resolve: () => {} }
-    await roomA.switchMicDevice('slow-mic')
-    const inflightToggle = roomA.toggleMic()
-    expect(roomA.getVoiceSnapshot().micStatus).toBe('requesting')
-    const recoveredFromRequesting = await roomA.switchMicDevice('dead-b')
+    await roomA.voice.switchMicDevice('slow-mic')
+    const inflightToggle = roomA.voice.toggleMic()
+    expect(roomA.voice.getView().micStatus).toBe('requesting')
+    const recoveredFromRequesting = await roomA.voice.switchMicDevice('dead-b')
     pendingGate.resolve()
     await inflightToggle
     expect(recoveredFromRequesting).toBe('live')
     expect(syncedDevices[syncedDevices.length - 1]).toBeNull()
 
     // 7. 'requesting'-state switchMicDevice('denied-mic') failing with NotAllowedError keeps
-    //    voice.deviceId === 'denied-mic' and does NOT roll back to 'slow-mic' via onVoiceDeviceSync.
-    roomA.stopMic()
+    //    voice.deviceId === 'denied-mic' and does NOT roll back to 'slow-mic' via onDeviceSync.
+    roomA.voice.stopMic()
     denyDevices = new Set(['denied-mic'])
     pendingGate = { resolve: () => {} }
-    await roomA.switchMicDevice('slow-mic')
+    await roomA.voice.switchMicDevice('slow-mic')
     const syncsBeforeDeny = syncedDevices.length
-    const inflightBeforeDeny = roomA.toggleMic()
-    expect(roomA.getVoiceSnapshot().micStatus).toBe('requesting')
-    const deniedStatus = await roomA.switchMicDevice('denied-mic')
+    const inflightBeforeDeny = roomA.voice.toggleMic()
+    expect(roomA.voice.getView().micStatus).toBe('requesting')
+    const deniedStatus = await roomA.voice.switchMicDevice('denied-mic')
     pendingGate.resolve()
     await inflightBeforeDeny
     expect(deniedStatus).toBe('error')
-    expect(roomA.getVoiceSnapshot().micError?.code).toBe('permission-denied')
-    expect(roomA.getVoiceSnapshot().deviceId).toBe('denied-mic')
+    expect(roomA.voice.getView().micError?.code).toBe('permission-denied')
+    expect(roomA.voice.getView().deviceId).toBe('denied-mic')
     expect(syncedDevices.length).toBe(syncsBeforeDeny)
 
     // Subsequent toggleMic() after permission is granted requests the synchronized 'denied-mic'
     denyDevices.clear()
-    expect(await roomA.toggleMic()).toBe('live')
+    expect(await roomA.voice.toggleMic()).toBe('live')
     expect(requestedDevices[requestedDevices.length - 1]).toBe('denied-mic')
 
     roomA.leave()
+    expect(roomA.voice.getView().micStatus).toBe('off')
     roomB.leave()
     await flushAsync(8)
   })
@@ -325,12 +339,12 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     await waitUntil(() => roomA.getUiSnapshot().peers.length === 2)
 
     // Mute & set volume on Tab 1 ONLY -> Tab 2 remains unmuted at volume 1 (peerId-isolated!)
-    roomA.setPeerMuted(roomB1.selfPeerId, true)
-    roomA.setPeerVolume(roomB1.selfPeerId, 0.35)
-    expect(roomA.isPeerMuted(roomB1.selfPeerId)).toBe(true)
-    expect(roomA.getPeerVolume(roomB1.selfPeerId)).toBeCloseTo(0.35, 5)
-    expect(roomA.isPeerMuted(roomB2.selfPeerId)).toBe(false)
-    expect(roomA.getPeerVolume(roomB2.selfPeerId)).toBe(1)
+    roomA.voice.setPeerMuted(roomB1.selfPeerId, true)
+    roomA.voice.setPeerVolume(roomB1.selfPeerId, 0.35)
+    expect(roomA.voice.isPeerMuted(roomB1.selfPeerId)).toBe(true)
+    expect(roomA.voice.getPeerVolume(roomB1.selfPeerId)).toBeCloseTo(0.35, 5)
+    expect(roomA.voice.isPeerMuted(roomB2.selfPeerId)).toBe(false)
+    expect(roomA.voice.getPeerVolume(roomB2.selfPeerId)).toBe(1)
     expect(roomA.getUiSnapshot().voice.peerVolumes[roomB1.selfPeerId]).toBeCloseTo(0.35, 5)
     expect(roomA.getUiSnapshot().voice.peerVolumes[roomB2.selfPeerId]).toBeUndefined()
 
@@ -347,8 +361,8 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     await waitUntil(() =>
       roomA.getUiSnapshot().peers.some((p) => p.peerId === roomBReloaded.selfPeerId)
     )
-    expect(roomA.isPeerMuted(roomBReloaded.selfPeerId)).toBe(true)
-    expect(roomA.getPeerVolume(roomBReloaded.selfPeerId)).toBeCloseTo(0.35, 5)
+    expect(roomA.voice.isPeerMuted(roomBReloaded.selfPeerId)).toBe(true)
+    expect(roomA.voice.getPeerVolume(roomBReloaded.selfPeerId)).toBeCloseTo(0.35, 5)
 
     roomA.leave()
     roomB2.leave()
@@ -356,8 +370,8 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     await flushAsync(8)
   })
 
-  it('suppresses speaking indicators across all 3 surfaces (CockpitHud, GameLoop extraSpeakers, GameUi formatPeerVoiceBadge) when muted or deafened', () => {
-    const baseVoice: VoiceSnapshot = {
+  it('suppresses speaking indicators across all 3 surfaces via authoritative projectVoiceView when muted or deafened', () => {
+    const rawVoice: VoiceSnapshot = {
       micStatus: 'live',
       micError: null,
       deviceId: null,
@@ -370,24 +384,31 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
       mutedPeers: ['p-muted', 'p-spec-muted'],
       peerVolumes: {}
     }
+    const baseVoice = projectVoiceView(rawVoice)
+    const deafVoice = projectVoiceView({ ...rawVoice, deafened: true })
+    expect([...baseVoice.audibleSpeakingSet]).toEqual(['p-live', 'p-spec-live'])
+    expect(deafVoice.audibleSpeakingSet.size).toBe(0)
 
     // Surface 1: GameUi formatPeerVoiceBadge
     expect(formatPeerVoiceBadge('p-muted', baseVoice)).toBe(' 🔇 MUTED')
     expect(formatPeerVoiceBadge('p-live', baseVoice)).toBe(' ● SPEAKING')
-    const deafVoice: VoiceSnapshot = { ...baseVoice, deafened: true }
     expect(formatPeerVoiceBadge('p-muted', deafVoice)).toBe(' 🔇 MUTED')
     expect(formatPeerVoiceBadge('p-live', deafVoice)).toBe(' 🎤')
 
-    // Surface 2: GameLoop selectExtraSpeakers
+    // Surface 2: selectExtraSpeakers (zero-alloc when empty or only slotted speakers)
     const slotPeerIds = new Set(['p-muted', 'p-live'])
-    const peers = [
-      { peerId: 'p-muted', name: 'MutedPilot' },
-      { peerId: 'p-live', name: 'LivePilot' },
-      { peerId: 'p-spec-muted', name: 'MutedSpec' },
-      { peerId: 'p-spec-live', name: 'LiveSpec' }
-    ]
-    expect(selectExtraSpeakers(baseVoice, slotPeerIds, peers)).toEqual(['LiveSpec'])
-    expect(selectExtraSpeakers(deafVoice, slotPeerIds, peers)).toEqual([])
+    const peerNames = new Map<string, string>([
+      ['p-muted', 'MutedPilot'],
+      ['p-live', 'LivePilot'],
+      ['p-spec-muted', 'MutedSpec'],
+      ['p-spec-live', 'LiveSpec']
+    ])
+    expect(selectExtraSpeakers(baseVoice, slotPeerIds, (id) => peerNames.get(id))).toEqual([
+      'LiveSpec'
+    ])
+    expect(selectExtraSpeakers(deafVoice, slotPeerIds, (id) => peerNames.get(id))).toEqual([])
+    const allSlots = new Set(['p-muted', 'p-live', 'p-spec-live'])
+    expect(selectExtraSpeakers(baseVoice, allSlots, (id) => peerNames.get(id))).toEqual([])
 
     // Surface 3: CockpitHud drawMpStatus canvas text verification
     const drawnTexts: string[] = []

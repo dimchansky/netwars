@@ -36,7 +36,6 @@ import {
   type PeerStateChangeReason
 } from '@dimchansky/meshpost/state'
 import { fetchTurnCredentials } from '@dimchansky/meshpost/turn'
-import type { MicStatus, VoiceSnapshot } from '@dimchansky/meshpost/voice'
 import { SINGLE_PLAYER_HZ } from '../core/constants'
 import {
   applyRemotePeerSnapshot,
@@ -55,7 +54,7 @@ import {
   type SignalingMode
 } from './invite'
 import { consumeReloadState, saveReloadState, type SavedReloadState } from './reclaim'
-import { RoomVoiceController } from './room-voice'
+import { RoomVoiceController, type VoiceView } from './room-voice'
 import {
   createTransportTracker,
   resolveNetWarsSignaling,
@@ -120,7 +119,7 @@ export interface RoomUiSnapshot {
   slotScores: [number, number, number, number]
   peers: PeerInfo[]
   notice: string | null
-  voice: VoiceSnapshot
+  voice: VoiceView
 }
 
 const DISCOVERY_WINDOW_MS = 350
@@ -165,6 +164,7 @@ export function formatRoomError(err: RoomError): string {
 
 export class NetWarsRoom {
   readonly invite: InviteParams
+  readonly voice: RoomVoiceController
   private room: Room | null = null
   private stateCh: CodecChannel<WireStateSnapshot> | null = null
   private combatCh: CodecChannel<WireCombatEvent> | null = null
@@ -179,7 +179,6 @@ export class NetWarsRoom {
   private readonly transportTracker = createTransportTracker()
   private readonly interp = new PeerInterpolationManager(1000 / SINGLE_PLAYER_HZ)
   private sessionAbort: AbortController | null = null
-  private readonly voiceCtrl: RoomVoiceController
 
   private selfName: string
   private selfRole: PeerRole = 'lobby'
@@ -211,8 +210,6 @@ export class NetWarsRoom {
   private left = false
 
   onUpdate: (() => void) | null = null
-  onVoiceUpdate: (() => void) | null = null
-  onVoiceDeviceSync: ((deviceId: string | null) => void) | null = null
   onSlotEvicted: ((reason: string) => void) | null = null
   onSlotReclaimed: ((slot: number) => void) | null = null
 
@@ -224,48 +221,15 @@ export class NetWarsRoom {
   ) {
     this.invite = { ...invite }
     this.selfName = playerName.trim().slice(0, 16) || 'Pilot'
-    this.voiceCtrl = new RoomVoiceController({
+    this.voice = new RoomVoiceController({
       ...voiceOpts,
-      prefsStorage: this.deps?.voicePrefsStorage
+      prefsStorage: this.deps?.voicePrefsStorage,
+      peerLookup: (peerId) => this.peers.get(peerId)
     })
-    this.voiceCtrl.onUpdate = () => {
-      if (!this.left) this.onVoiceUpdate?.()
-    }
-    this.voiceCtrl.onDeviceSync = (deviceId) => {
-      if (!this.left) this.onVoiceDeviceSync?.(deviceId)
-    }
     this.pendingReload =
       this.deps && 'reloadState' in this.deps
         ? (this.deps.reloadState ?? null)
         : consumeReloadState(this.invite.room)
-  }
-
-  toggleMic(): Promise<MicStatus> {
-    return this.voiceCtrl.toggleMic()
-  }
-
-  switchMicDevice(deviceId: string | null): Promise<MicStatus> {
-    return this.voiceCtrl.switchMicDevice(deviceId)
-  }
-
-  stopMic(): void {
-    this.voiceCtrl.stopMic()
-  }
-
-  setPeerMuted(peerId: string, muted: boolean): void {
-    this.voiceCtrl.setPeerMuted(peerId, this.peers.get(peerId)?.userId ?? null, muted)
-  }
-
-  isPeerMuted(peerId: string): boolean {
-    return this.voiceCtrl.isPeerMuted(peerId)
-  }
-
-  setPeerVolume(peerId: string, volume: number): void {
-    this.voiceCtrl.setPeerVolume(peerId, this.peers.get(peerId)?.userId ?? null, volume)
-  }
-
-  getPeerVolume(peerId: string): number {
-    return this.voiceCtrl.getPeerVolume(peerId)
   }
 
   saveReloadStateOnPageHide(): void {
@@ -285,18 +249,6 @@ export class NetWarsRoom {
         clock: this.slots?.clock ?? 0
       })
     }
-  }
-
-  unlockVoicePlayback(): void {
-    this.voiceCtrl.unlockPlayback()
-  }
-
-  setVoiceConfig(volume: number, deafened: boolean): void {
-    this.voiceCtrl.setConfig(volume, deafened)
-  }
-
-  getVoiceSnapshot(): VoiceSnapshot {
-    return this.voiceCtrl.getSnapshot()
   }
 
   get selfPeerId(): string {
@@ -398,7 +350,7 @@ export class NetWarsRoom {
     if (this.pendingReload) {
       this.slots.observeClock(this.pendingReload.clock)
     }
-    this.voiceCtrl.attach(room, sessionAbort.signal)
+    this.voice.attach(room, sessionAbort.signal)
 
     const listen = { signal: sessionAbort.signal }
     room.onSignalingChange((state) => {
@@ -781,13 +733,13 @@ export class NetWarsRoom {
       slotScores,
       peers: Array.from(this.peers.values()),
       notice: this.notice,
-      voice: this.getVoiceSnapshot()
+      voice: this.voice.getView()
     }
   }
 
   leave(): void {
     this.left = true
-    this.voiceCtrl.detach()
+    this.voice.detach()
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer)
       this.pingTimer = null
@@ -930,7 +882,7 @@ export class NetWarsRoom {
       lastScore: 0,
       sendDivider: 1
     })
-    this.voiceCtrl.hydratePeer(peerId, userId)
+    this.voice.hydratePeer(peerId, userId)
     this.onUpdate?.()
   }
 
