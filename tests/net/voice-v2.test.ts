@@ -410,7 +410,7 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
     const allSlots = new Set(['p-muted', 'p-live', 'p-spec-live'])
     expect(selectExtraSpeakers(baseVoice, allSlots, (id) => peerNames.get(id))).toEqual([])
 
-    // Surface 3: CockpitHud drawMpStatus canvas text verification
+    // Surface 3: CockpitHud drawMpStatus canvas text verification (via direct HudTarget seam)
     const drawnTexts: string[] = []
     const mockCtx = {
       save() {},
@@ -439,98 +439,79 @@ describe('Voice v2: voice-prefs, zero-renegotiation hot-swap, unplugged recovery
       lineWidth: 1,
       textAlign: 'left',
       textBaseline: 'top'
-    }
+    } as unknown as CanvasRenderingContext2D
     const mockCanvas = {
-      className: '',
       width: 800,
       height: 600,
-      style: {},
-      getContext: () => mockCtx,
+      style: { left: '', top: '', width: '', height: '' },
       remove() {}
     }
-    const origDoc = Object.getOwnPropertyDescriptor(globalThis, 'document')
-    const origWin = Object.getOwnPropertyDescriptor(globalThis, 'window')
-    Object.defineProperty(globalThis, 'document', {
-      configurable: true,
-      value: { createElement: () => mockCanvas }
-    })
-    Object.defineProperty(globalThis, 'window', {
-      configurable: true,
-      value: { devicePixelRatio: 1 }
-    })
-    try {
-      const container = { appendChild() {} } as unknown as HTMLElement
-      const hud = new CockpitHud(container)
-      const world = createMultiplayerWorld('self-id', 0, false, 'Self')
-      applyRemotePeerSnapshot(world, 'p-muted', 'MutedPilot', {
-        slot: 1,
-        status: 0,
-        hasSat: false,
-        satExploding: false,
-        lifeId: 1,
-        score: 100,
-        pos: [0, 0, 0],
-        vel: [0, 0, 0],
-        ori: { fwd: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0] },
-        satKind: 0,
-        satId: 0,
-        satPos: [0, 0, 0],
-        shots: []
-      })
-      applyRemotePeerSnapshot(world, 'p-live', 'LivePilot', {
-        slot: 2,
-        status: 0,
-        hasSat: false,
-        satExploding: false,
-        lifeId: 1,
-        score: 200,
-        pos: [0, 0, 0],
-        vel: [0, 0, 0],
-        ori: { fwd: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0] },
-        satKind: 0,
-        satId: 0,
-        satPos: [0, 0, 0],
-        shots: []
-      })
 
-      hud.renderMultiplayer(world, {
-        graphicsMode: 'polygons',
-        mouseEnabled: false,
-        mouseX: 0,
-        mouseY: 0,
-        roomName: 'test-room',
-        voice: baseVoice,
-        extraSpeakers: ['LiveSpec'],
-        viewport: { x: 0, y: 0, width: 800, height: 600 }
-      })
-      expect(
-        drawnTexts.some(
-          (t) => t.includes('P2 MutedPilot') && t.includes('[MUTED]') && !t.startsWith('● ')
-        )
-      ).toBe(true)
-      expect(drawnTexts.some((t) => t.startsWith('● P3 LivePilot'))).toBe(true)
-      expect(drawnTexts).toContain('● LiveSpec')
+    const hud = new CockpitHud({ canvas: mockCanvas, ctx: mockCtx })
+    const world = createMultiplayerWorld('self-id', 0, false, 'Self')
+    applyRemotePeerSnapshot(world, 'p-muted', 'MutedPilot', {
+      slot: 1,
+      status: 0,
+      hasSat: false,
+      satExploding: false,
+      lifeId: 1,
+      score: 100,
+      pos: [0, 0, 0],
+      vel: [0, 0, 0],
+      ori: { fwd: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0] },
+      satKind: 0,
+      satId: 0,
+      satPos: [0, 0, 0],
+      shots: []
+    })
+    applyRemotePeerSnapshot(world, 'p-live', 'LivePilot', {
+      slot: 2,
+      status: 0,
+      hasSat: false,
+      satExploding: false,
+      lifeId: 1,
+      score: 200,
+      pos: [0, 0, 0],
+      vel: [0, 0, 0],
+      ori: { fwd: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0] },
+      satKind: 0,
+      satId: 0,
+      satPos: [0, 0, 0],
+      shots: []
+    })
 
-      // Deafened: suppresses ALL remote speaking dots and extraSpeakers even if passed in
-      drawnTexts.length = 0
-      hud.renderMultiplayer(world, {
-        graphicsMode: 'polygons',
-        mouseEnabled: false,
-        mouseX: 0,
-        mouseY: 0,
-        roomName: 'test-room',
-        voice: deafVoice,
-        extraSpeakers: ['LiveSpec'],
-        viewport: { x: 0, y: 0, width: 800, height: 600 }
-      })
-      expect(drawnTexts.some((t) => t.startsWith('● P3 LivePilot'))).toBe(false)
-      expect(drawnTexts).not.toContain('● LiveSpec')
-    } finally {
-      if (origDoc) Object.defineProperty(globalThis, 'document', origDoc)
-      else delete (globalThis as { document?: unknown }).document
-      if (origWin) Object.defineProperty(globalThis, 'window', origWin)
-      else delete (globalThis as { window?: unknown }).window
-    }
+    hud.renderMultiplayer(world, {
+      graphicsMode: 'polygons',
+      mouseEnabled: false,
+      mouseX: 0,
+      mouseY: 0,
+      roomName: 'test-room',
+      voice: baseVoice,
+      extraSpeakers: ['LiveSpec'],
+      viewport: { x: 0, y: 0, width: 800, height: 600 }
+    })
+    expect(
+      drawnTexts.some(
+        (t) => t.includes('P2 MutedPilot') && t.includes('[MUTED]') && !t.startsWith('● ')
+      )
+    ).toBe(true)
+    expect(drawnTexts.some((t) => t.startsWith('● P3 LivePilot'))).toBe(true)
+    expect(drawnTexts).toContain('● LiveSpec')
+
+    // Deafened: suppresses ALL remote speaking dots and extraSpeakers even if passed in
+    drawnTexts.length = 0
+    hud.renderMultiplayer(world, {
+      graphicsMode: 'polygons',
+      mouseEnabled: false,
+      mouseX: 0,
+      mouseY: 0,
+      roomName: 'test-room',
+      voice: deafVoice,
+      extraSpeakers: ['LiveSpec'],
+      viewport: { x: 0, y: 0, width: 800, height: 600 }
+    })
+    expect(drawnTexts.some((t) => t.startsWith('● P3 LivePilot'))).toBe(false)
+    expect(drawnTexts).not.toContain('● LiveSpec')
   })
 
   it('filters synthetic default/communications aliases and labels untitled audio inputs cleanly', () => {

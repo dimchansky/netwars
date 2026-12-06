@@ -21,9 +21,34 @@ import {
   type MultiplayerWorldState
 } from '../core/multiplayer'
 import { computeRadarBlip } from '../core/radar'
-import type { SinglePlayerWorldState } from '../core/types'
+import type { Orientation, RadarBlipResult, SinglePlayerWorldState, Vec3 } from '../core/types'
 import type { VoiceView } from '../net/room-voice'
 import type { GraphicsMode } from '../render/meshes'
+
+export interface HudViewport {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface HudSurface {
+  width: number
+  height: number
+  style: {
+    left: string
+    top: string
+    width: string
+    height: string
+  }
+  remove(): void
+}
+
+export interface HudTarget {
+  canvas: HudSurface
+  ctx: CanvasRenderingContext2D
+  getDpr?: () => number
+}
 
 export interface HudRenderOptions {
   level: number
@@ -34,7 +59,7 @@ export interface HudRenderOptions {
   mouseY: number
   insetLeft?: number
   insetRight?: number
-  viewport: { x: number; y: number; width: number; height: number }
+  viewport: HudViewport
 }
 
 export interface MpHudRenderOptions {
@@ -48,26 +73,95 @@ export interface MpHudRenderOptions {
   extraSpeakers?: readonly string[]
   insetLeft?: number
   insetRight?: number
-  viewport: { x: number; y: number; width: number; height: number }
+  viewport: HudViewport
+}
+
+interface HudFrame {
+  ctx: CanvasRenderingContext2D
+  vw: number
+  vh: number
+  sx: number
+  sy: number
+  lineW: number
+  colFrame: string
+  colInst: string
+  colHi: string
+  inL: number
+  rightEdge: number
+}
+
+interface ColoredRadarBlip {
+  readonly blip: RadarBlipResult
+  readonly colorIdx: number
+}
+
+interface CockpitInstrumentsInput {
+  haveTarget: boolean
+  graphicsMode: GraphicsMode
+  mouseEnabled: boolean
+  mouseX: number
+  mouseY: number
+  throttle: number
+  shields: number
+  showShields: boolean
+  vel: Vec3
+  ori: Orientation
+  blips: readonly ColoredRadarBlip[]
+  timedMessage: string | null
 }
 
 function ega(idx: number): string {
   return EGA_PALETTE[idx & 15] ?? '#FFFFFF'
 }
 
-export class CockpitHud {
-  readonly canvas: HTMLCanvasElement
-  private readonly ctx: CanvasRenderingContext2D
+function clamp(v: number, lim: number): number {
+  return Math.max(-lim, Math.min(lim, v))
+}
 
-  constructor(container: HTMLElement) {
-    this.canvas = document.createElement('canvas')
-    this.canvas.className = 'nw-canvas-hud'
-    container.appendChild(this.canvas)
-    const ctx = this.canvas.getContext('2d')
+function collectSinglePlayerRadarBlips(state: SinglePlayerWorldState): ColoredRadarBlip[] {
+  const out: ColoredRadarBlip[] = []
+  const zoom = state.player.radarZoom
+  const push = (pos: Vec3, kind: 'alien' | 'pod' | 'enemy_missile' | 'satellite'): void => {
+    const blip = computeRadarBlip(state.player.pos, state.player.ori, pos, kind, zoom)
+    if (blip) out.push({ blip, colorIdx: blip.color })
+  }
+  for (const a of state.aliens) {
+    if (a && a.state !== 'exploding') push(a.pos, 'alien')
+  }
+  for (const m of state.enemyMissiles) {
+    if (m && m.state !== 'exploding') push(m.pos, 'enemy_missile')
+  }
+  for (const p of state.pods) {
+    if (p && p.state !== 'exploding') push(p.pos, 'pod')
+  }
+  if (state.satellite && !state.satellite.exploding) {
+    push(state.satellite.pos, 'satellite')
+  }
+  return out
+}
+
+export class CockpitHud {
+  readonly canvas: HudSurface
+  private readonly ctx: CanvasRenderingContext2D
+  private readonly getDpr: () => number
+
+  constructor(containerOrTarget: HTMLElement | HudTarget) {
+    if ('ctx' in containerOrTarget) {
+      this.canvas = containerOrTarget.canvas
+      this.ctx = containerOrTarget.ctx
+      this.getDpr = containerOrTarget.getDpr ?? (() => 1)
+      return
+    }
+    const canvas = document.createElement('canvas')
+    canvas.className = 'nw-canvas-hud'
+    containerOrTarget.appendChild(canvas)
+    const ctx = canvas.getContext('2d')
     if (!ctx) {
       throw new Error('Could not acquire 2D canvas context for HUD')
     }
+    this.canvas = canvas
     this.ctx = ctx
+    this.getDpr = () => window.devicePixelRatio || 1
   }
 
   clear(): void {
@@ -75,8 +169,82 @@ export class CockpitHud {
   }
 
   render(state: SinglePlayerWorldState, opts: HudRenderOptions): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    const { x: vx, y: vy, width: vw, height: vh } = opts.viewport
+    const frame = this.prepareFrame(opts.viewport, opts.insetLeft, opts.insetRight)
+    try {
+      this.drawSinglePlayerStatus(frame, state, opts.level)
+      if (state.player.shields <= 0) {
+        this.drawDeathBanner(
+          frame,
+          'GAME OVER',
+          state.player.deathCountdown <= 0 ? 'Press ENTER to continue' : null,
+          22,
+          20
+        )
+        return
+      }
+      this.drawCockpitInstruments(frame, {
+        haveTarget: state.haveTarget,
+        graphicsMode: opts.graphicsMode,
+        mouseEnabled: opts.mouseEnabled,
+        mouseX: opts.mouseX,
+        mouseY: opts.mouseY,
+        throttle: state.player.throttle,
+        shields: state.player.shields,
+        showShields: true,
+        vel: state.player.vel,
+        ori: state.player.ori,
+        blips: collectSinglePlayerRadarBlips(state),
+        timedMessage: state.messageTimer > 0 ? opts.activeMessage : null
+      })
+    } finally {
+      frame.ctx.restore()
+    }
+  }
+
+  /** Render multiplayer HUD: paired radar colors (10/10/9/9), Cloak bar, spectator HUD, scoreboard. */
+  renderMultiplayer(state: MultiplayerWorldState, opts: MpHudRenderOptions): void {
+    const frame = this.prepareFrame(opts.viewport, opts.insetLeft, opts.insetRight)
+    try {
+      this.drawMpStatus(frame, state, opts)
+      if (!state.spectator && state.player.shields <= 0) {
+        const headline = state.killerName
+          ? `You were killed by ${state.killerName}`
+          : 'YOU WERE DESTROYED'
+        this.drawDeathBanner(
+          frame,
+          headline,
+          state.player.deathCountdown <= 0 ? 'Press ENTER to respawn' : null,
+          20,
+          18
+        )
+        return
+      }
+      this.drawCockpitInstruments(frame, {
+        haveTarget: false,
+        graphicsMode: opts.graphicsMode,
+        mouseEnabled: opts.mouseEnabled,
+        mouseX: opts.mouseX,
+        mouseY: opts.mouseY,
+        throttle: state.player.throttle,
+        shields: state.player.shields,
+        showShields: !state.spectator,
+        vel: state.player.vel,
+        ori: state.player.ori,
+        blips: computeMultiplayerRadarBlips(state, UI_COLORS_NORMAL.satellite),
+        timedMessage: state.messageTimer > 0 ? state.activeMessage : null
+      })
+    } finally {
+      frame.ctx.restore()
+    }
+  }
+
+  dispose(): void {
+    this.canvas.remove()
+  }
+
+  private prepareFrame(viewport: HudViewport, insetLeft = 0, insetRight = 0): HudFrame {
+    const dpr = Math.min(this.getDpr() || 1, 2)
+    const { x: vx, y: vy, width: vw, height: vh } = viewport
 
     const targetW = Math.max(1, Math.round(vw * dpr))
     const targetH = Math.max(1, Math.round(vh * dpr))
@@ -98,188 +266,41 @@ export class CockpitHud {
     const baseH = Math.min(vh, (vw * 3) / 4)
     const sy = baseH / 350
     const sx = ((baseH * 4) / 3) / 640
-    const lineW = Math.max(1.25, sy * 1.1)
-
-    const colFrame = ega(UI_COLORS_NORMAL.frame)
-    const colInst = ega(UI_COLORS_NORMAL.instruments)
-    const colHi = ega(UI_COLORS_NORMAL.highlight)
-    const inL = opts.insetLeft ?? 0
-    const inR = opts.insetRight ?? 0
-
-    // Top-right Score & Status lines (always shown while not spectating)
-    this.drawScoreAndStatus(ctx, state, opts.level, vw - inR, sx, sy, colInst, colHi, lineW)
-
-    if (state.player.shields <= 0) {
-      this.drawDeathOverlay(ctx, state, vw, vh, sy, colInst, colHi)
-      ctx.restore()
-      return
+    return {
+      ctx,
+      vw,
+      vh,
+      sx,
+      sy,
+      lineW: Math.max(1.25, sy * 1.1),
+      colFrame: ega(UI_COLORS_NORMAL.frame),
+      colInst: ega(UI_COLORS_NORMAL.instruments),
+      colHi: ega(UI_COLORS_NORMAL.highlight),
+      inL: insetLeft,
+      rightEdge: vw - insetRight
     }
-
-    // 1. Center sight / crosshair
-    this.drawSight(ctx, state.haveTarget, vw / 2, vh / 2, sx, sy, colInst, colHi, lineW)
-
-    // 2. Mouse flight-box pointer & corner marks (hud.c L77-84)
-    if (opts.mouseEnabled) {
-      const mx = vw / 2 + (opts.mouseX - SCREEN_ORIGIN_X) * sx
-      const my = vh / 2 + (opts.mouseY - SCREEN_ORIGIN_Y) * sy
-      // 8x8 pointer box with top-left at (mouseX, mouseY)
-      ctx.strokeStyle = ega(15)
-      ctx.lineWidth = lineW
-      ctx.strokeRect(mx, my, 8 * sx, 8 * sy)
-
-      // 4 diagonal corner marks centered at (mouseX + 4, mouseY + 4)
-      const cxm = mx + 4 * sx
-      const cym = my + 4 * sy
-      ctx.strokeStyle = colInst
-      ctx.beginPath()
-      ctx.moveTo(cxm - 0x24 * sx, cym - 0x0c * sy)
-      ctx.lineTo(cxm - 0x1c * sx, cym - 0x14 * sy)
-      ctx.moveTo(cxm + 0x24 * sx, cym - 0x0c * sy)
-      ctx.lineTo(cxm + 0x1c * sx, cym - 0x14 * sy)
-      ctx.moveTo(cxm + 0x24 * sx, cym + 0x0c * sy)
-      ctx.lineTo(cxm + 0x1c * sx, cym + 0x14 * sy)
-      ctx.moveTo(cxm - 0x24 * sx, cym + 0x0c * sy)
-      ctx.lineTo(cxm - 0x1c * sx, cym + 0x14 * sy)
-      ctx.stroke()
-    }
-
-    // 3. Bottom-left V gauge (throttle) & S gauge (shields)
-    this.drawGauges(ctx, state, vh, sx, sy, colFrame, colHi, lineW, inL)
-
-    // 4. Top-left 3-axis velocity indicator (hidden in Lines mode per ch15-instruments.html L542)
-    if (opts.graphicsMode !== 'lines') {
-      this.drawVelocityIndicator(ctx, state, sx, sy, colFrame, colHi, lineW, inL)
-    }
-
-    // 5. Bottom-right Radar trapezoid + blips (clipped to radar area)
-    this.drawRadar(ctx, state, vw - inR, vh, sx, sy, colFrame, lineW)
-
-    // 6. Upper-center timed message
-    if (state.messageTimer > 0 && opts.activeMessage) {
-      ctx.font = `700 ${Math.max(13, Math.round(13 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
-      ctx.fillStyle = colHi
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.fillText(opts.activeMessage, vw / 2, vh / 2 - 80 * sy)
-    }
-
-    ctx.restore()
   }
 
-  /** Render multiplayer HUD: paired radar colors (10/10/9/9), Cloak bar, spectator HUD, scoreboard. */
-  renderMultiplayer(state: MultiplayerWorldState, opts: MpHudRenderOptions): void {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    const { x: vx, y: vy, width: vw, height: vh } = opts.viewport
-
-    const targetW = Math.max(1, Math.round(vw * dpr))
-    const targetH = Math.max(1, Math.round(vh * dpr))
-    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
-      this.canvas.width = targetW
-      this.canvas.height = targetH
+  private drawCockpitInstruments(frame: HudFrame, input: CockpitInstrumentsInput): void {
+    this.drawSight(frame, input.haveTarget)
+    if (input.mouseEnabled) {
+      this.drawMousePointer(frame, input.mouseX, input.mouseY)
     }
-    this.canvas.style.left = `${vx}px`
-    this.canvas.style.top = `${vy}px`
-    this.canvas.style.width = `${vw}px`
-    this.canvas.style.height = `${vh}px`
-
-    const ctx = this.ctx
-    ctx.save()
-    ctx.scale(dpr, dpr)
-    ctx.clearRect(0, 0, vw, vh)
-
-    const baseH = Math.min(vh, (vw * 3) / 4)
-    const sy = baseH / 350
-    const sx = ((baseH * 4) / 3) / 640
-    const lineW = Math.max(1.25, sy * 1.1)
-
-    const colFrame = ega(UI_COLORS_NORMAL.frame)
-    const colInst = ega(UI_COLORS_NORMAL.instruments)
-    const colHi = ega(UI_COLORS_NORMAL.highlight)
-    const inL = opts.insetLeft ?? 0
-    const inR = opts.insetRight ?? 0
-
-    // Top-right score / cloak / powerups / compact room scoreboard
-    this.drawMpStatus(ctx, state, opts, vw - inR, sx, sy, colInst, colHi, lineW)
-
-    if (!state.spectator && state.player.shields <= 0) {
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.font = `700 ${Math.max(18, Math.round(20 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
-      ctx.fillStyle = colInst
-      const killedBy = state.killerName ? `You were killed by ${state.killerName}` : 'YOU WERE DESTROYED'
-      ctx.fillText(killedBy, vw / 2, vh / 2 - 10 * sy)
-      if (state.player.deathCountdown <= 0) {
-        ctx.font = `600 ${Math.max(13, Math.round(13 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
-        ctx.fillStyle = colHi
-        ctx.fillText('Press ENTER to respawn', vw / 2, vh / 2 + 24 * sy)
-      }
-      ctx.restore()
-      return
+    this.drawGauges(frame, input.throttle, input.shields, input.showShields)
+    // Velocity indicator hidden in Lines graphics mode (ch15-instruments.html L542)
+    if (input.graphicsMode !== 'lines') {
+      this.drawVelocityIndicator(frame, input.vel, input.ori)
     }
-
-    // Center sight (no missile lock in MP)
-    this.drawSight(ctx, false, vw / 2, vh / 2, sx, sy, colInst, colHi, lineW)
-
-    // Mouse pointer & corner marks
-    if (opts.mouseEnabled) {
-      const mx = vw / 2 + (opts.mouseX - SCREEN_ORIGIN_X) * sx
-      const my = vh / 2 + (opts.mouseY - SCREEN_ORIGIN_Y) * sy
-      ctx.strokeStyle = ega(15)
-      ctx.lineWidth = lineW
-      ctx.strokeRect(mx, my, 8 * sx, 8 * sy)
-      const cxm = mx + 4 * sx
-      const cym = my + 4 * sy
-      ctx.strokeStyle = colInst
-      ctx.beginPath()
-      ctx.moveTo(cxm - 0x24 * sx, cym - 0x0c * sy)
-      ctx.lineTo(cxm - 0x1c * sx, cym - 0x14 * sy)
-      ctx.moveTo(cxm + 0x24 * sx, cym - 0x0c * sy)
-      ctx.lineTo(cxm + 0x1c * sx, cym - 0x14 * sy)
-      ctx.moveTo(cxm + 0x24 * sx, cym + 0x0c * sy)
-      ctx.lineTo(cxm + 0x1c * sx, cym + 0x14 * sy)
-      ctx.moveTo(cxm - 0x24 * sx, cym + 0x0c * sy)
-      ctx.lineTo(cxm - 0x1c * sx, cym + 0x14 * sy)
-      ctx.stroke()
+    this.drawRadar(frame, input.blips)
+    if (input.timedMessage) {
+      this.drawTimedMessage(frame, input.timedMessage)
     }
-
-    // Bottom-left V gauge (always) & S gauge (players only)
-    this.drawMpGauges(ctx, state, vh, sx, sy, colFrame, colHi, lineW, inL)
-
-    // Velocity indicator (Polygons mode only)
-    if (opts.graphicsMode !== 'lines') {
-      this.drawVelocityIndicatorFromPlayer(ctx, state.player, sx, sy, colFrame, colHi, lineW, inL)
-    }
-
-    // Bottom-right MP Radar (peer ships in paired colors 10/10/9/9 + satellites in white 15)
-    this.drawMpRadar(ctx, state, vw - inR, vh, sx, sy, colFrame, lineW)
-
-    // Timed message
-    if (state.messageTimer > 0 && state.activeMessage) {
-      ctx.font = `700 ${Math.max(13, Math.round(13 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
-      ctx.fillStyle = colHi
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.fillText(state.activeMessage, vw / 2, vh / 2 - 80 * sy)
-    }
-
-    ctx.restore()
   }
 
-  dispose(): void {
-    this.canvas.remove()
-  }
-
-  private drawSight(
-    ctx: CanvasRenderingContext2D,
-    haveTarget: boolean,
-    cx: number,
-    cy: number,
-    sx: number,
-    sy: number,
-    colInst: string,
-    colHi: string,
-    lineW: number
-  ): void {
+  private drawSight(frame: HudFrame, haveTarget: boolean): void {
+    const { ctx, vw, vh, sx, sy, colInst, colHi, lineW } = frame
+    const cx = vw / 2
+    const cy = vh / 2
     ctx.lineWidth = lineW
     ctx.beginPath()
     if (haveTarget) {
@@ -316,48 +337,63 @@ export class CockpitHud {
     }
   }
 
-  private drawGauges(
-    ctx: CanvasRenderingContext2D,
-    state: SinglePlayerWorldState,
-    vh: number,
-    sx: number,
-    sy: number,
-    colFrame: string,
-    colHi: string,
-    lineW: number,
-    insetLeft = 0
-  ): void {
-    const padX = insetLeft + 16 * sx
+  private drawMousePointer(frame: HudFrame, mouseX: number, mouseY: number): void {
+    const { ctx, vw, vh, sx, sy, colInst, lineW } = frame
+    const mx = vw / 2 + (mouseX - SCREEN_ORIGIN_X) * sx
+    const my = vh / 2 + (mouseY - SCREEN_ORIGIN_Y) * sy
+    // 8x8 pointer box with top-left at (mouseX, mouseY) (hud.c L77-84)
+    ctx.strokeStyle = ega(15)
+    ctx.lineWidth = lineW
+    ctx.strokeRect(mx, my, 8 * sx, 8 * sy)
+
+    // 4 diagonal corner marks centered at (mouseX + 4, mouseY + 4)
+    const cxm = mx + 4 * sx
+    const cym = my + 4 * sy
+    ctx.strokeStyle = colInst
+    ctx.beginPath()
+    ctx.moveTo(cxm - 0x24 * sx, cym - 0x0c * sy)
+    ctx.lineTo(cxm - 0x1c * sx, cym - 0x14 * sy)
+    ctx.moveTo(cxm + 0x24 * sx, cym - 0x0c * sy)
+    ctx.lineTo(cxm + 0x1c * sx, cym - 0x14 * sy)
+    ctx.moveTo(cxm + 0x24 * sx, cym + 0x0c * sy)
+    ctx.lineTo(cxm + 0x1c * sx, cym + 0x14 * sy)
+    ctx.moveTo(cxm - 0x24 * sx, cym + 0x0c * sy)
+    ctx.lineTo(cxm - 0x1c * sx, cym + 0x14 * sy)
+    ctx.stroke()
+  }
+
+  private drawGauges(frame: HudFrame, throttle: number, shields: number, showShields: boolean): void {
+    const { ctx, vh, sx, sy, colFrame, colHi, lineW, inL } = frame
+    const padX = inL + 16 * sx
     const bottomY = vh - 12 * sy
     const topY = bottomY - 128 * sy
     const zeroY = topY + 72 * sy // throttle 0 mark (144..0 above, 0..-112 below)
+    const sx0 = padX + 48 * sx
 
     ctx.strokeStyle = colFrame
     ctx.lineWidth = lineW
     ctx.beginPath()
-    // V gauge axis & zero mark
     ctx.moveTo(padX, topY)
     ctx.lineTo(padX, bottomY)
     ctx.moveTo(padX, zeroY)
     ctx.lineTo(padX + 32 * sx, zeroY)
-    // S gauge axis & bottom mark
-    const sx0 = padX + 48 * sx
-    ctx.moveTo(sx0, topY)
-    ctx.lineTo(sx0, bottomY)
-    ctx.moveTo(sx0, bottomY)
-    ctx.lineTo(sx0 + 32 * sx, bottomY)
+    if (showShields) {
+      ctx.moveTo(sx0, topY)
+      ctx.lineTo(sx0, bottomY)
+      ctx.moveTo(sx0, bottomY)
+      ctx.lineTo(sx0 + 32 * sx, bottomY)
+    }
     ctx.stroke()
 
-    // Labels V and S
     ctx.font = `700 ${Math.max(11, Math.round(11 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
     ctx.fillStyle = colFrame
     ctx.textAlign = 'center'
     ctx.textBaseline = 'top'
     ctx.fillText('V', padX - 8 * sx, topY)
-    ctx.fillText('S', sx0 - 8 * sx, topY)
+    if (showShields) ctx.fillText('S', sx0 - 8 * sx, topY)
 
     // V bar (throttle -112..144 mapped to +/- 0.5 px per unit)
-    const vHeight = (state.player.throttle / 2) * sy
+    const vHeight = (throttle / 2) * sy
     ctx.strokeStyle = colHi
     ctx.fillStyle = 'rgba(85, 255, 85, 0.22)'
     if (vHeight !== 0) {
@@ -368,24 +404,18 @@ export class CockpitHud {
     }
 
     // S bar (shields 0..32 -> 4 px per shield)
-    const sHeight = Math.max(0, state.player.shields) * 4 * sy
-    if (sHeight > 0) {
-      ctx.fillRect(sx0 + 8 * sx, bottomY - sHeight, 16 * sx, sHeight)
-      ctx.strokeRect(sx0 + 8 * sx, bottomY - sHeight, 16 * sx, sHeight)
+    if (showShields) {
+      const sHeight = Math.max(0, shields) * 4 * sy
+      if (sHeight > 0) {
+        ctx.fillRect(sx0 + 8 * sx, bottomY - sHeight, 16 * sx, sHeight)
+        ctx.strokeRect(sx0 + 8 * sx, bottomY - sHeight, 16 * sx, sHeight)
+      }
     }
   }
 
-  private drawVelocityIndicator(
-    ctx: CanvasRenderingContext2D,
-    state: SinglePlayerWorldState,
-    sx: number,
-    sy: number,
-    colFrame: string,
-    colHi: string,
-    lineW: number,
-    insetLeft = 0
-  ): void {
-    const cx = insetLeft + 88 * sx
+  private drawVelocityIndicator(frame: HudFrame, vel: Vec3, ori: Orientation): void {
+    const { ctx, sx, sy, colFrame, colHi, lineW, inL } = frame
+    const cx = inL + 88 * sx
     const cy = 75 * sy
 
     ctx.strokeStyle = colFrame
@@ -399,18 +429,17 @@ export class CockpitHud {
     ctx.lineTo(cx + 64 * sx, cy - 32 * sy)
     ctx.stroke()
 
-    const velRaw = vec3ToLvec3(state.player.vel)
+    const velRaw = vec3ToLvec3(vel)
     const velMid: [number, number, number] = [
       lvec3MiddleWord(velRaw[0]),
       lvec3MiddleWord(velRaw[1]),
       lvec3MiddleWord(velRaw[2])
     ]
-    const oriQ14 = orientationToQ14(state.player.ori)
+    const oriQ14 = orientationToQ14(ori)
     const vr = vec3DotQ14(velMid, oriQ14.right)
     const vu = vec3DotQ14(velMid, oriQ14.up)
     const vf = vec3DotQ14(velMid, oriQ14.fwd)
 
-    const clamp = (v: number, lim: number): number => Math.max(-lim, Math.min(lim, v))
     const dx = clamp(vr >> 2, 70) * sx
     const dy = clamp(vu >> 2, 62) * sy
     const dz = clamp(vf >> 2, 62)
@@ -427,22 +456,12 @@ export class CockpitHud {
     ctx.stroke()
   }
 
-  private drawRadar(
-    ctx: CanvasRenderingContext2D,
-    state: SinglePlayerWorldState,
-    vw: number,
-    vh: number,
-    sx: number,
-    sy: number,
-    colFrame: string,
-    lineW: number
-  ): void {
-    // Anchor radar bottom-right with 16-unit margin
-    const rcx = vw - 88 * sx
+  private drawRadar(frame: HudFrame, blips: readonly ColoredRadarBlip[]): void {
+    const { ctx, rightEdge, vh, sx, sy, colFrame, lineW } = frame
+    const rcx = rightEdge - 88 * sx
     const rcy = vh - 46 * sy
 
     ctx.save()
-    // Clip radar blips to a generous box around the trapezoid so diagonal outliers never escape
     ctx.beginPath()
     ctx.rect(rcx - 86 * sx, rcy - 56 * sy, 172 * sx, 98 * sy)
     ctx.clip()
@@ -472,22 +491,20 @@ export class CockpitHud {
 
     const origRadarX = RADAR_CX_REL + SCREEN_ORIGIN_X
     const origRadarY = RADAR_CY_REL + SCREEN_ORIGIN_Y
-    const zoom = state.player.radarZoom
+    const p = Math.max(2, 2.2 * sx)
 
-    const drawBlip = (pos: [number, number, number], kind: 'alien' | 'pod' | 'enemy_missile' | 'satellite'): void => {
-      const b = computeRadarBlip(state.player.pos, state.player.ori, pos, kind, zoom)
-      if (!b) return
+    for (const item of blips) {
+      const b = item.blip
       const sx0 = rcx + (b.stalk[0][0] - origRadarX) * sx
       const sy0 = rcy + (b.stalk[0][1] - origRadarY) * sy
       const bx = rcx + (b.blip[0] - origRadarX) * sx
       const by = rcy + (b.blip[1] - origRadarY) * sy
 
-      ctx.strokeStyle = ega(b.color)
+      ctx.strokeStyle = ega(item.colorIdx)
       ctx.lineWidth = lineW
       ctx.beginPath()
       ctx.moveTo(sx0, sy0)
       ctx.lineTo(bx, by)
-      const p = Math.max(2, 2.2 * sx)
       ctx.moveTo(bx - p, by)
       ctx.lineTo(bx + p, by)
       ctx.moveTo(bx, by - p)
@@ -495,34 +512,64 @@ export class CockpitHud {
       ctx.stroke()
     }
 
-    for (const a of state.aliens) {
-      if (a && a.state !== 'exploding') drawBlip(a.pos, 'alien')
-    }
-    for (const m of state.enemyMissiles) {
-      if (m && m.state !== 'exploding') drawBlip(m.pos, 'enemy_missile')
-    }
-    for (const p of state.pods) {
-      if (p && p.state !== 'exploding') drawBlip(p.pos, 'pod')
-    }
-    if (state.satellite && !state.satellite.exploding) {
-      drawBlip(state.satellite.pos, 'satellite')
-    }
-
     ctx.restore()
   }
 
-  private drawScoreAndStatus(
-    ctx: CanvasRenderingContext2D,
-    state: SinglePlayerWorldState,
-    level: number,
-    vw: number,
-    sx: number,
-    sy: number,
-    colInst: string,
-    colHi: string,
-    lineW: number
+  private drawStatusBar(
+    frame: HudFrame,
+    rightX: number,
+    y: number,
+    fontSize: number,
+    label: string,
+    ratio: number
+  ): number {
+    const { ctx, sx, sy, colInst, colHi, lineW } = frame
+    ctx.fillText(label, rightX, y)
+    const barY = y + fontSize * 1.15
+    const barW = Math.min(1, Math.max(0, ratio)) * 128 * sx
+    ctx.fillStyle = colHi
+    ctx.fillRect(rightX - barW, barY, barW, Math.max(3, lineW * 2))
+    ctx.fillStyle = colInst
+    return barY + 10 * sy
+  }
+
+  private drawTimedMessage(frame: HudFrame, message: string): void {
+    const { ctx, vw, vh, sy, colHi } = frame
+    ctx.font = `700 ${Math.max(13, Math.round(13 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+    ctx.fillStyle = colHi
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(message, vw / 2, vh / 2 - 80 * sy)
+  }
+
+  private drawDeathBanner(
+    frame: HudFrame,
+    headline: string,
+    prompt: string | null,
+    headlineScale: number,
+    headlineMin: number
   ): void {
-    const rightX = vw - 18 * sx
+    const { ctx, vw, vh, sy, colInst, colHi } = frame
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.font = `700 ${Math.max(headlineMin, Math.round(headlineScale * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+    ctx.fillStyle = colInst
+    ctx.fillText(headline, vw / 2, vh / 2 - 10 * sy)
+
+    if (prompt) {
+      ctx.font = `600 ${Math.max(13, Math.round(13 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+      ctx.fillStyle = colHi
+      ctx.fillText(prompt, vw / 2, vh / 2 + 24 * sy)
+    }
+  }
+
+  private drawSinglePlayerStatus(
+    frame: HudFrame,
+    state: SinglePlayerWorldState,
+    level: number
+  ): void {
+    const { ctx, rightEdge, sx, sy, colInst } = frame
+    const rightX = rightEdge - 18 * sx
     const fontSize = Math.max(12, Math.round(12 * sy))
     ctx.font = `700 ${fontSize}px "JetBrains Mono", "SF Mono", Menlo, monospace`
     ctx.fillStyle = colInst
@@ -540,231 +587,20 @@ export class CockpitHud {
     y += stepY
 
     if (state.player.firePower > 0) {
-      ctx.fillText('EXTRA FIRE POWER', rightX, y)
-      y += fontSize * 1.15
-      const barW = Math.min(128, (state.player.firePower / 256) * 128) * sx
-      ctx.fillStyle = colHi
-      ctx.fillRect(rightX - barW, y, barW, Math.max(3, lineW * 2))
-      ctx.fillStyle = colInst
-      y += 10 * sy
+      y = this.drawStatusBar(frame, rightX, y, fontSize, 'EXTRA FIRE POWER', state.player.firePower / 256)
     }
-
     if (state.player.extraThrust > 0) {
-      ctx.fillText('EXTRA THRUST', rightX, y)
-      y += fontSize * 1.15
-      const barW = Math.min(128, (state.player.extraThrust / 4096) * 128) * sx
-      ctx.fillStyle = colHi
-      ctx.fillRect(rightX - barW, y, barW, Math.max(3, lineW * 2))
+      this.drawStatusBar(frame, rightX, y, fontSize, 'EXTRA THRUST', state.player.extraThrust / 4096)
     }
-  }
-
-  private drawDeathOverlay(
-    ctx: CanvasRenderingContext2D,
-    state: SinglePlayerWorldState,
-    vw: number,
-    vh: number,
-    sy: number,
-    colInst: string,
-    colHi: string
-  ): void {
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.font = `700 ${Math.max(20, Math.round(22 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
-    ctx.fillStyle = colInst
-    ctx.fillText('GAME OVER', vw / 2, vh / 2 - 10 * sy)
-
-    if (state.player.deathCountdown <= 0) {
-      ctx.font = `600 ${Math.max(13, Math.round(13 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
-      ctx.fillStyle = colHi
-      ctx.fillText('Press ENTER to continue', vw / 2, vh / 2 + 24 * sy)
-    }
-  }
-
-  private drawMpGauges(
-    ctx: CanvasRenderingContext2D,
-    state: MultiplayerWorldState,
-    vh: number,
-    sx: number,
-    sy: number,
-    colFrame: string,
-    colHi: string,
-    lineW: number,
-    insetLeft = 0
-  ): void {
-    const padX = insetLeft + 16 * sx
-    const bottomY = vh - 12 * sy
-    const topY = bottomY - 128 * sy
-    const zeroY = topY + 72 * sy
-
-    ctx.strokeStyle = colFrame
-    ctx.lineWidth = lineW
-    ctx.beginPath()
-    ctx.moveTo(padX, topY)
-    ctx.lineTo(padX, bottomY)
-    ctx.moveTo(padX, zeroY)
-    ctx.lineTo(padX + 32 * sx, zeroY)
-    const sx0 = padX + 48 * sx
-    if (!state.spectator) {
-      ctx.moveTo(sx0, topY)
-      ctx.lineTo(sx0, bottomY)
-      ctx.moveTo(sx0, bottomY)
-      ctx.lineTo(sx0 + 32 * sx, bottomY)
-    }
-    ctx.stroke()
-
-    ctx.font = `700 ${Math.max(11, Math.round(11 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
-    ctx.fillStyle = colFrame
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'top'
-    ctx.fillText('V', padX - 8 * sx, topY)
-    if (!state.spectator) ctx.fillText('S', sx0 - 8 * sx, topY)
-
-    const vHeight = (state.player.throttle / 2) * sy
-    ctx.strokeStyle = colHi
-    ctx.fillStyle = 'rgba(85, 255, 85, 0.22)'
-    if (vHeight !== 0) {
-      const yStart = vHeight > 0 ? zeroY - vHeight : zeroY
-      ctx.fillRect(padX + 8 * sx, yStart, 16 * sx, Math.abs(vHeight))
-      ctx.strokeRect(padX + 8 * sx, yStart, 16 * sx, Math.abs(vHeight))
-    }
-
-    if (!state.spectator) {
-      const sHeight = Math.max(0, state.player.shields) * 4 * sy
-      if (sHeight > 0) {
-        ctx.fillRect(sx0 + 8 * sx, bottomY - sHeight, 16 * sx, sHeight)
-        ctx.strokeRect(sx0 + 8 * sx, bottomY - sHeight, 16 * sx, sHeight)
-      }
-    }
-  }
-
-  private drawVelocityIndicatorFromPlayer(
-    ctx: CanvasRenderingContext2D,
-    player: MultiplayerWorldState['player'],
-    sx: number,
-    sy: number,
-    colFrame: string,
-    colHi: string,
-    lineW: number,
-    insetLeft = 0
-  ): void {
-    const cx = insetLeft + 88 * sx
-    const cy = 75 * sy
-    ctx.strokeStyle = colFrame
-    ctx.lineWidth = lineW
-    ctx.beginPath()
-    ctx.moveTo(cx - 72 * sx, cy)
-    ctx.lineTo(cx + 72 * sx, cy)
-    ctx.moveTo(cx, cy - 64 * sy)
-    ctx.lineTo(cx, cy + 64 * sy)
-    ctx.moveTo(cx - 64 * sx, cy + 32 * sy)
-    ctx.lineTo(cx + 64 * sx, cy - 32 * sy)
-    ctx.stroke()
-
-    const velRaw = vec3ToLvec3(player.vel)
-    const velMid: [number, number, number] = [
-      lvec3MiddleWord(velRaw[0]),
-      lvec3MiddleWord(velRaw[1]),
-      lvec3MiddleWord(velRaw[2])
-    ]
-    const oriQ14 = orientationToQ14(player.ori)
-    const vr = vec3DotQ14(velMid, oriQ14.right)
-    const vu = vec3DotQ14(velMid, oriQ14.up)
-    const vf = vec3DotQ14(velMid, oriQ14.fwd)
-
-    const clamp = (v: number, lim: number): number => Math.max(-lim, Math.min(lim, v))
-    const dx = clamp(vr >> 2, 70) * sx
-    const dy = clamp(vu >> 2, 62) * sy
-    const dz = clamp(vf >> 2, 62)
-
-    ctx.strokeStyle = colHi
-    ctx.lineWidth = lineW * 1.4
-    ctx.beginPath()
-    ctx.moveTo(cx, cy)
-    ctx.lineTo(cx + dx, cy)
-    ctx.moveTo(cx, cy)
-    ctx.lineTo(cx, cy + dy)
-    ctx.moveTo(cx, cy)
-    ctx.lineTo(cx + dz * sx, cy - (dz / 2) * sy)
-    ctx.stroke()
-  }
-
-  private drawMpRadar(
-    ctx: CanvasRenderingContext2D,
-    state: MultiplayerWorldState,
-    vw: number,
-    vh: number,
-    sx: number,
-    sy: number,
-    colFrame: string,
-    lineW: number
-  ): void {
-    const rcx = vw - 88 * sx
-    const rcy = vh - 46 * sy
-
-    ctx.save()
-    ctx.beginPath()
-    ctx.rect(rcx - 86 * sx, rcy - 56 * sy, 172 * sx, 98 * sy)
-    ctx.clip()
-
-    const line = (x0: number, y0: number, x1: number, y1: number): void => {
-      ctx.moveTo(rcx + x0 * sx, rcy + y0 * sy)
-      ctx.lineTo(rcx + x1 * sx, rcy + y1 * sy)
-    }
-
-    ctx.strokeStyle = colFrame
-    ctx.lineWidth = lineW
-    ctx.beginPath()
-    line(-0x50, 0x20, 0x50, 0x20)
-    line(-0x32, -0x1c, 0x32, -0x1c)
-    line(-0x50, 0x20, -0x32, -0x1c)
-    line(0x50, 0x20, 0x32, -0x1c)
-    line(0, 0x20, 0, -0x1c)
-    line(-0x40, 0, 0x40, 0)
-    line(-0x28, 0x20, -0x19, -0x1c)
-    line(0x28, 0x20, 0x19, -0x1c)
-    line(-0x48, 0x10, 0x48, 0x10)
-    line(-0x39, -0x0f, 0x39, -0x0f)
-    ctx.stroke()
-
-    const origRadarX = RADAR_CX_REL + SCREEN_ORIGIN_X
-    const origRadarY = RADAR_CY_REL + SCREEN_ORIGIN_Y
-    const blips = computeMultiplayerRadarBlips(state, UI_COLORS_NORMAL.satellite)
-
-    for (const item of blips) {
-      const b = item.blip
-      const sx0 = rcx + (b.stalk[0][0] - origRadarX) * sx
-      const sy0 = rcy + (b.stalk[0][1] - origRadarY) * sy
-      const bx = rcx + (b.blip[0] - origRadarX) * sx
-      const by = rcy + (b.blip[1] - origRadarY) * sy
-
-      ctx.strokeStyle = ega(item.colorIdx)
-      ctx.lineWidth = lineW
-      ctx.beginPath()
-      ctx.moveTo(sx0, sy0)
-      ctx.lineTo(bx, by)
-      const p = Math.max(2, 2.2 * sx)
-      ctx.moveTo(bx - p, by)
-      ctx.lineTo(bx + p, by)
-      ctx.moveTo(bx, by - p)
-      ctx.lineTo(bx, by + p)
-      ctx.stroke()
-    }
-
-    ctx.restore()
   }
 
   private drawMpStatus(
-    ctx: CanvasRenderingContext2D,
+    frame: HudFrame,
     state: MultiplayerWorldState,
-    opts: MpHudRenderOptions,
-    vw: number,
-    sx: number,
-    sy: number,
-    colInst: string,
-    colHi: string,
-    lineW: number
+    opts: MpHudRenderOptions
   ): void {
-    const rightX = vw - 18 * sx
+    const { ctx, rightEdge, sx, sy, colInst, colHi } = frame
+    const rightX = rightEdge - 18 * sx
     const fontSize = Math.max(12, Math.round(12 * sy))
     ctx.font = `700 ${fontSize}px "JetBrains Mono", "SF Mono", Menlo, monospace`
     ctx.fillStyle = colInst
@@ -785,33 +621,20 @@ export class CockpitHud {
 
       const cloakTime = state.player.cloakTime ?? 0
       if (cloakTime > 0) {
-        ctx.fillText(state.player.cloakOn ? 'CLOAK ACTIVE' : 'CLOAK READY', rightX, y)
-        y += fontSize * 1.15
-        const barW = Math.min(128, cloakTime / 4) * sx
-        ctx.fillStyle = colHi
-        ctx.fillRect(rightX - barW, y, barW, Math.max(3, lineW * 2))
-        ctx.fillStyle = colInst
-        y += 10 * sy
+        y = this.drawStatusBar(
+          frame,
+          rightX,
+          y,
+          fontSize,
+          state.player.cloakOn ? 'CLOAK ACTIVE' : 'CLOAK READY',
+          cloakTime / 512
+        )
       }
-
       if (state.player.firePower > 0) {
-        ctx.fillText('EXTRA FIRE POWER', rightX, y)
-        y += fontSize * 1.15
-        const barW = Math.min(128, (state.player.firePower / 64) * 128) * sx
-        ctx.fillStyle = colHi
-        ctx.fillRect(rightX - barW, y, barW, Math.max(3, lineW * 2))
-        ctx.fillStyle = colInst
-        y += 10 * sy
+        y = this.drawStatusBar(frame, rightX, y, fontSize, 'EXTRA FIRE POWER', state.player.firePower / 64)
       }
-
       if (state.player.extraThrust > 0) {
-        ctx.fillText('EXTRA THRUST', rightX, y)
-        y += fontSize * 1.15
-        const barW = Math.min(128, (state.player.extraThrust / 1024) * 128) * sx
-        ctx.fillStyle = colHi
-        ctx.fillRect(rightX - barW, y, barW, Math.max(3, lineW * 2))
-        ctx.fillStyle = colInst
-        y += 10 * sy
+        y = this.drawStatusBar(frame, rightX, y, fontSize, 'EXTRA THRUST', state.player.extraThrust / 1024)
       }
     }
 
@@ -845,31 +668,30 @@ export class CockpitHud {
       }
     }
 
-    if (opts.voice) {
-      const v = opts.voice
+    if (voice) {
       let micLabel = 'MIC: OFF'
       let micColor = ega(8)
-      if (v.micStatus === 'live') {
-        micLabel = v.selfSpeaking ? '● MIC: LIVE' : 'MIC: LIVE'
+      if (voice.micStatus === 'live') {
+        micLabel = voice.selfSpeaking ? '● MIC: LIVE' : 'MIC: LIVE'
         micColor = ega(10)
-      } else if (v.micStatus === 'muted') {
+      } else if (voice.micStatus === 'muted') {
         micLabel = 'MIC: MUTED'
         micColor = ega(7)
-      } else if (v.micStatus === 'requesting') {
+      } else if (voice.micStatus === 'requesting') {
         micLabel = 'MIC: ...'
         micColor = ega(14)
-      } else if (v.micStatus === 'error') {
+      } else if (voice.micStatus === 'error') {
         micLabel = 'MIC: ERR'
         micColor = ega(12)
       }
-      if (v.deafened) {
+      if (voice.deafened) {
         micLabel += ' · DEAF'
       }
       ctx.fillStyle = micColor
       ctx.fillText(micLabel, rightX, y)
       y += fontSize * 1.25
 
-      if (v.autoplayBlocked) {
+      if (voice.autoplayBlocked) {
         ctx.fillStyle = ega(14)
         ctx.fillText('CLICK TO ENABLE VOICE', rightX, y)
         y += fontSize * 1.25
