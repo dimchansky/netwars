@@ -2,11 +2,7 @@
  * Persisted user settings in localStorage (safe fallback if storage is unavailable).
  */
 
-import {
-  DEFAULT_KEY_BINDINGS,
-  DEFAULT_VOICE_KEY_CODES,
-  type KeyBindings
-} from '../input/keyboard'
+import { DEFAULT_KEY_BINDINGS, DEFAULT_VOICE_KEY_CODES, type KeyBindings } from '../input/keyboard'
 import type { KeyName } from '../core/types'
 import type { ControlMode } from '../input/mouse'
 import { isValidRoomName } from '../net/invite'
@@ -38,11 +34,11 @@ export interface UserSettings {
   wsRelayUrl: string
   turnBrokerUrl: string
   turnAccessKey: string
-  // Phase 8: Persisted multiplayer lobby room preferences
+  /** Persisted multiplayer lobby room preferences. */
   lastRoomName: string
   lastRoomPassword: string
   lastPrivateTopic: boolean
-  // Phase 4: Mobile touch & gyroscope controls
+  /** Mobile touch & gyroscope controls. */
   touchControlsMode: TouchControlsMode
   touchHandedness: TouchHandedness
   touchSensitivity: number
@@ -54,6 +50,26 @@ export interface UserSettings {
 }
 
 const STORAGE_KEY = 'netwars.settings.v1'
+
+function clampFinite(val: unknown, min: number, max: number, fallback: number): number {
+  return typeof val === 'number' && Number.isFinite(val)
+    ? Math.max(min, Math.min(max, val))
+    : fallback
+}
+
+export function normalizePlayerName(raw: unknown, fallback = 'Pilot'): string {
+  if (typeof raw !== 'string') return fallback
+  const trimmed = raw.trim().slice(0, 16)
+  return trimmed.length > 0 ? trimmed : fallback
+}
+
+function resolveLocalStorage(): Storage | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null
+  } catch {
+    return null
+  }
+}
 
 export function defaultSettings(): UserSettings {
   return {
@@ -134,10 +150,11 @@ function sanitizeAllKeyBindings(
   return { keyBindings: merged, voiceKeyCodes: uniqueVoice }
 }
 
-export function loadSettings(): UserSettings {
+export function loadSettings(storage: Storage | null = resolveLocalStorage()): UserSettings {
   const defaults = defaultSettings()
+  if (!storage) return defaults
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = storage.getItem(STORAGE_KEY)
     if (!raw) return defaults
     const parsed = JSON.parse(raw) as Partial<UserSettings>
     const { keyBindings, voiceKeyCodes } = sanitizeAllKeyBindings(
@@ -147,9 +164,7 @@ export function loadSettings(): UserSettings {
       defaults.voiceKeyCodes
     )
     const lastRoomPassword =
-      typeof parsed.lastRoomPassword === 'string'
-        ? parsed.lastRoomPassword.trim().slice(0, 64)
-        : ''
+      typeof parsed.lastRoomPassword === 'string' ? parsed.lastRoomPassword.trim().slice(0, 64) : ''
     return {
       controlMode:
         parsed.controlMode === 'keyboard' ||
@@ -157,34 +172,24 @@ export function loadSettings(): UserSettings {
         parsed.controlMode === 'mouse_reversed'
           ? parsed.controlMode
           : defaults.controlMode,
-      mouseSensitivity:
-        typeof parsed.mouseSensitivity === 'number' && Number.isFinite(parsed.mouseSensitivity)
-          ? Math.max(0.2, Math.min(3.0, parsed.mouseSensitivity))
-          : defaults.mouseSensitivity,
+      mouseSensitivity: clampFinite(parsed.mouseSensitivity, 0.2, 3.0, defaults.mouseSensitivity),
       soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
-      soundVolume:
-        typeof parsed.soundVolume === 'number' && Number.isFinite(parsed.soundVolume)
-          ? Math.max(0, Math.min(1, parsed.soundVolume))
-          : defaults.soundVolume,
+      soundVolume: clampFinite(parsed.soundVolume, 0, 1, defaults.soundVolume),
       graphicsMode: parsed.graphicsMode === 'lines' ? 'lines' : 'polygons',
       framingMode: parsed.framingMode === '4:3' ? '4:3' : 'widescreen',
       keyBindings,
       voiceKeyCodes,
-      voiceVolume:
-        typeof parsed.voiceVolume === 'number' && Number.isFinite(parsed.voiceVolume)
-          ? Math.max(0, Math.min(1, parsed.voiceVolume))
-          : defaults.voiceVolume,
+      voiceVolume: clampFinite(parsed.voiceVolume, 0, 1, defaults.voiceVolume),
       voiceDeafened: typeof parsed.voiceDeafened === 'boolean' ? parsed.voiceDeafened : false,
       voiceDeviceId:
         typeof parsed.voiceDeviceId === 'string' ? parsed.voiceDeviceId.trim().slice(0, 256) : '',
-      playerName:
-        typeof parsed.playerName === 'string' && parsed.playerName.trim().length > 0
-          ? parsed.playerName.trim().slice(0, 16)
-          : defaults.playerName,
+      playerName: normalizePlayerName(parsed.playerName, defaults.playerName),
       wsRelayUrl:
         typeof parsed.wsRelayUrl === 'string' ? parsed.wsRelayUrl.trim().slice(0, 256) : '',
-      turnBrokerUrl: typeof parsed.turnBrokerUrl === 'string' ? parsed.turnBrokerUrl.trim() : '',
-      turnAccessKey: typeof parsed.turnAccessKey === 'string' ? parsed.turnAccessKey.trim() : '',
+      turnBrokerUrl:
+        typeof parsed.turnBrokerUrl === 'string' ? parsed.turnBrokerUrl.trim().slice(0, 256) : '',
+      turnAccessKey:
+        typeof parsed.turnAccessKey === 'string' ? parsed.turnAccessKey.trim().slice(0, 128) : '',
       lastRoomName:
         typeof parsed.lastRoomName === 'string' && isValidRoomName(parsed.lastRoomName.trim())
           ? parsed.lastRoomName.trim()
@@ -195,34 +200,27 @@ export function loadSettings(): UserSettings {
         parsed.touchControlsMode === 'on' || parsed.touchControlsMode === 'off'
           ? parsed.touchControlsMode
           : 'auto',
-      touchHandedness:
-        parsed.touchHandedness === 'right_stick' ? 'right_stick' : 'left_stick',
-      touchSensitivity:
-        typeof parsed.touchSensitivity === 'number' && Number.isFinite(parsed.touchSensitivity)
-          ? Math.max(0.4, Math.min(2.0, parsed.touchSensitivity))
-          : defaults.touchSensitivity,
-      touchDeadzone:
-        typeof parsed.touchDeadzone === 'number' && Number.isFinite(parsed.touchDeadzone)
-          ? Math.max(0.05, Math.min(0.3, parsed.touchDeadzone))
-          : defaults.touchDeadzone,
+      touchHandedness: parsed.touchHandedness === 'right_stick' ? 'right_stick' : 'left_stick',
+      touchSensitivity: clampFinite(parsed.touchSensitivity, 0.4, 2.0, defaults.touchSensitivity),
+      touchDeadzone: clampFinite(parsed.touchDeadzone, 0.05, 0.3, defaults.touchDeadzone),
       gyroEnabled: typeof parsed.gyroEnabled === 'boolean' ? parsed.gyroEnabled : false,
-      gyroSensitivity:
-        typeof parsed.gyroSensitivity === 'number' && Number.isFinite(parsed.gyroSensitivity)
-          ? Math.max(0.4, Math.min(2.0, parsed.gyroSensitivity))
-          : defaults.gyroSensitivity,
+      gyroSensitivity: clampFinite(parsed.gyroSensitivity, 0.4, 2.0, defaults.gyroSensitivity),
       gyroInvertedPitch:
         typeof parsed.gyroInvertedPitch === 'boolean' ? parsed.gyroInvertedPitch : false,
-      gyroInvertedYaw:
-        typeof parsed.gyroInvertedYaw === 'boolean' ? parsed.gyroInvertedYaw : false
+      gyroInvertedYaw: typeof parsed.gyroInvertedYaw === 'boolean' ? parsed.gyroInvertedYaw : false
     }
   } catch {
     return defaults
   }
 }
 
-export function saveSettings(settings: UserSettings): void {
+export function saveSettings(
+  settings: UserSettings,
+  storage: Storage | null = resolveLocalStorage()
+): void {
+  if (!storage) return
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings))
+    storage.setItem(STORAGE_KEY, JSON.stringify(settings))
   } catch {
     // Ignore restricted storage errors
   }

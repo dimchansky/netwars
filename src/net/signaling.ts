@@ -15,14 +15,8 @@ import {
   type WebSocketConstructor
 } from '@dimchansky/meshpost/signaling'
 import { tabSignaling } from '@dimchansky/meshpost/tabs'
-import {
-  HOSTED_ORIGIN,
-  HOSTED_WS_RELAYS,
-  validateWsRelayUrl,
-  type SignalingMode
-} from './invite'
+import { HOSTED_ORIGIN, HOSTED_WS_RELAYS, validateWsRelayUrl, type SignalingMode } from './invite'
 
-export { HOSTED_ORIGIN, HOSTED_WS_RELAYS, validateWsRelayUrl }
 export type { PublicTransportEvent }
 
 export interface SignalingTransportStatus {

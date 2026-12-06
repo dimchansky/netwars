@@ -20,6 +20,8 @@ import type { Orientation, RadarBlipResult, SinglePlayerWorldState, Vec3 } from 
 import type { VoiceView } from '../net/room-voice'
 import type { GraphicsMode } from '../render/meshes'
 
+const HUD_FONT_FAMILY = '"JetBrains Mono", "SF Mono", Menlo, monospace'
+
 export interface HudViewport {
   x: number
   y: number
@@ -385,7 +387,7 @@ export class CockpitHud {
     }
     ctx.stroke()
 
-    ctx.font = `700 ${Math.max(11, Math.round(11 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+    ctx.font = `700 ${Math.max(11, Math.round(11 * sy))}px ${HUD_FONT_FAMILY}`
     ctx.fillStyle = colFrame
     ctx.textAlign = 'center'
     ctx.textBaseline = 'top'
@@ -535,7 +537,7 @@ export class CockpitHud {
 
   private drawTimedMessage(frame: HudFrame, message: string): void {
     const { ctx, vw, vh, sy, colHi } = frame
-    ctx.font = `700 ${Math.max(13, Math.round(13 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+    ctx.font = `700 ${Math.max(13, Math.round(13 * sy))}px ${HUD_FONT_FAMILY}`
     ctx.fillStyle = colHi
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
@@ -552,12 +554,12 @@ export class CockpitHud {
     const { ctx, vw, vh, sy, colInst, colHi } = frame
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    ctx.font = `700 ${Math.max(headlineMin, Math.round(headlineScale * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+    ctx.font = `700 ${Math.max(headlineMin, Math.round(headlineScale * sy))}px ${HUD_FONT_FAMILY}`
     ctx.fillStyle = colInst
     ctx.fillText(headline, vw / 2, vh / 2 - 10 * sy)
 
     if (prompt) {
-      ctx.font = `600 ${Math.max(13, Math.round(13 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+      ctx.font = `600 ${Math.max(13, Math.round(13 * sy))}px ${HUD_FONT_FAMILY}`
       ctx.fillStyle = colHi
       ctx.fillText(prompt, vw / 2, vh / 2 + 24 * sy)
     }
@@ -571,7 +573,7 @@ export class CockpitHud {
     const { ctx, rightEdge, sx, sy, colInst } = frame
     const rightX = rightEdge - 18 * sx
     const fontSize = Math.max(12, Math.round(12 * sy))
-    ctx.font = `700 ${fontSize}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+    ctx.font = `700 ${fontSize}px ${HUD_FONT_FAMILY}`
     ctx.fillStyle = colInst
     ctx.textAlign = 'right'
     ctx.textBaseline = 'top'
@@ -616,7 +618,7 @@ export class CockpitHud {
     const { ctx, rightEdge, sx, sy, colInst, colHi } = frame
     const rightX = rightEdge - 18 * sx
     const fontSize = Math.max(12, Math.round(12 * sy))
-    ctx.font = `700 ${fontSize}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+    ctx.font = `700 ${fontSize}px ${HUD_FONT_FAMILY}`
     ctx.fillStyle = colInst
     ctx.textAlign = 'right'
     ctx.textBaseline = 'top'
@@ -668,8 +670,7 @@ export class CockpitHud {
 
     // Compact live player scoreboard
     const voice = opts.voice
-    const deafened = Boolean(voice?.deafened)
-    ctx.font = `600 ${Math.max(11, Math.round(10.5 * sy))}px "JetBrains Mono", "SF Mono", Menlo, monospace`
+    ctx.font = `600 ${Math.max(11, Math.round(10.5 * sy))}px ${HUD_FONT_FAMILY}`
     for (let slot = 0; slot < 4; slot++) {
       if (!state.spectator && slot === state.mySlot) {
         const prefix = voice?.selfSpeaking ? '● ' : ''
@@ -728,7 +729,7 @@ export class CockpitHud {
         y += fontSize * 1.25
       }
 
-      if (!deafened && opts.extraSpeakers && opts.extraSpeakers.length > 0) {
+      if (!voice.deafened && opts.extraSpeakers && opts.extraSpeakers.length > 0) {
         ctx.fillStyle = ega(11)
         const shown = opts.extraSpeakers.slice(0, 2)
         for (const name of shown) {

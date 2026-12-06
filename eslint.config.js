@@ -60,5 +60,45 @@ export default tseslint.config(
         }
       ]
     }
+  },
+  {
+    files: ['src/render/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@dimchansky/meshpost', '@dimchansky/meshpost/*'],
+              message: 'src/render must not depend on meshpost.'
+            },
+            {
+              group: ['../net/*', '../ui/*', '../app/*'],
+              message: 'src/render must not depend on net, ui, or app layers.'
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    files: ['src/input/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@dimchansky/meshpost', '@dimchansky/meshpost/*'],
+              message: 'src/input must not depend on meshpost.'
+            },
+            {
+              group: ['../app/*', '../ui/*', '../net/*'],
+              message: 'src/input must not depend on app, ui, or net layers.'
+            }
+          ]
+        }
+      ]
+    }
   }
 )

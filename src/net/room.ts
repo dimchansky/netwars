@@ -97,8 +97,6 @@ export interface PeerInfo {
   sendDivider: number
 }
 
-export type { SignalingTransportStatus }
-
 export interface RoomUiSnapshot {
   roomName: string
   selfPeerId: string

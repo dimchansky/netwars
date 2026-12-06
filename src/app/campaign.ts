@@ -97,9 +97,20 @@ export function defaultHighScores(): HighScoreEntry[] {
   }))
 }
 
-export function loadHighScores(): HighScoreEntry[] {
+function resolveHighScoreStorage(): Storage | null {
   try {
-    const raw = localStorage.getItem(HIGHSCORE_STORAGE_KEY)
+    return typeof localStorage !== 'undefined' ? localStorage : null
+  } catch {
+    return null
+  }
+}
+
+export function loadHighScores(
+  storage: Storage | null = resolveHighScoreStorage()
+): HighScoreEntry[] {
+  if (!storage) return defaultHighScores()
+  try {
+    const raw = storage.getItem(HIGHSCORE_STORAGE_KEY)
     if (!raw) return defaultHighScores()
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed) || parsed.length !== 10) return defaultHighScores()
@@ -121,9 +132,13 @@ export function loadHighScores(): HighScoreEntry[] {
   }
 }
 
-export function saveHighScores(scores: readonly HighScoreEntry[]): void {
+export function saveHighScores(
+  scores: readonly HighScoreEntry[],
+  storage: Storage | null = resolveHighScoreStorage()
+): void {
+  if (!storage) return
   try {
-    localStorage.setItem(HIGHSCORE_STORAGE_KEY, JSON.stringify(scores))
+    storage.setItem(HIGHSCORE_STORAGE_KEY, JSON.stringify(scores))
   } catch {
     // Ignore storage errors
   }
@@ -180,9 +195,8 @@ export class SinglePlayerCampaign {
     this.highScores = highScores ? [...highScores] : defaultHighScores()
   }
 
-  /** Enter the single-player Objects Briefing screen (src/screens.c attract_screens). */
-  enterBriefing(): void {
-    this.phase = 'briefing'
+  private resetToMenuPhase(phase: 'title' | 'briefing' | 'level_select'): void {
+    this.phase = phase
     this.world = null
     this.prevWorld = null
     this.activeMessage = null
@@ -191,15 +205,14 @@ export class SinglePlayerCampaign {
     this.hasCompletedAnyLevel = false
   }
 
+  /** Enter the single-player Objects Briefing screen (src/screens.c attract_screens). */
+  enterBriefing(): void {
+    this.resetToMenuPhase('briefing')
+  }
+
   /** Enter the Select Start Level 1..8 screen (src/screens.c start_level_menu). */
   enterLevelSelect(): void {
-    this.phase = 'level_select'
-    this.world = null
-    this.prevWorld = null
-    this.activeMessage = null
-    this.lastFlash = null
-    this.lastLevelSummary = null
-    this.hasCompletedAnyLevel = false
+    this.resetToMenuPhase('level_select')
   }
 
   /**
@@ -226,7 +239,10 @@ export class SinglePlayerCampaign {
    * (ch14-state.html L491-496: shields=32, missiles=16, pods=6, score=0).
    */
   startNewGame(startLevel: number, linesMode: boolean): void {
-    const clampedLevel = Math.max(MIN_START_LEVEL, Math.min(MAX_START_LEVEL, Math.floor(startLevel)))
+    const clampedLevel = Math.max(
+      MIN_START_LEVEL,
+      Math.min(MAX_START_LEVEL, Math.floor(startLevel))
+    )
     this.level = clampedLevel
     this.activeMessage = null
     this.lastFlash = null
@@ -270,13 +286,7 @@ export class SinglePlayerCampaign {
   }
 
   abandonToTitle(): void {
-    this.phase = 'title'
-    this.world = null
-    this.prevWorld = null
-    this.activeMessage = null
-    this.lastFlash = null
-    this.lastLevelSummary = null
-    this.hasCompletedAnyLevel = false
+    this.resetToMenuPhase('title')
   }
 
   /**

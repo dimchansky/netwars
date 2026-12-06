@@ -6,6 +6,7 @@ import { SinglePlayerCampaign } from '../../src/app/campaign'
 import { defaultSettings, type UserSettings } from '../../src/app/settings'
 import type { PeerInfo, RoomUiSnapshot } from '../../src/net/room'
 import { projectVoiceView } from '../../src/net/room-voice'
+import { makeCopyInviteButton } from '../../src/ui/dom'
 import {
   GameUi,
   type MultiplayerUiState,
@@ -337,5 +338,44 @@ describe('GameUi in-process DOM behavior (happy-dom)', () => {
 
     h.ui.dispose()
     expect(h.container.children).toHaveLength(0)
+  })
+
+  it('makeCopyInviteButton updates text to Copied! only after clipboard.writeText resolves and reports Copy Failed on rejection', async () => {
+    let resolveWrite!: () => void
+    const writeText = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveWrite = resolve
+        })
+    )
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText }
+    })
+
+    const btn = makeCopyInviteButton('https://netwars.test/#c=abc')
+    document.body.appendChild(btn)
+    btn.click()
+    expect(writeText).toHaveBeenCalledWith('https://netwars.test/#c=abc')
+    // Must not claim "Copied!" before clipboard promise resolves
+    expect(btn.textContent).toBe('Copy Invite')
+
+    resolveWrite()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(btn.textContent).toBe('Copied!')
+
+    // Rejection shows Copy Failed instead of Copied!
+    const failWrite = vi.fn(() => Promise.reject(new Error('denied')))
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: failWrite }
+    })
+    const btn2 = makeCopyInviteButton('https://netwars.test/#c=xyz')
+    document.body.appendChild(btn2)
+    btn2.click()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(btn2.textContent).toBe('Copy Failed')
   })
 })

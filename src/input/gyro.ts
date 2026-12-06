@@ -78,9 +78,7 @@ export function sampleToScreenVector(sample: GyroSample, screenAngle: number): G
 }
 
 function wrapDeg(deg: number): number {
-  let d = ((((deg + 180) % 360) + 360) % 360) - 180
-  if (d < -180) d += 360
-  return d
+  return ((((deg + 180) % 360) + 360) % 360) - 180
 }
 
 function applyAngularDeadzone(deg: number, deadzone: number, maxDeg: number): number {
@@ -196,10 +194,6 @@ export class GyroInput {
 
   get permissionState(): GyroPermissionState {
     return this.permission
-  }
-
-  get isEnabled(): boolean {
-    return this.enabled
   }
 
   setConfig(

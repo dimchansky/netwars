@@ -302,7 +302,7 @@ export function makeUtilityButton(
   onClick: () => void,
   testId?: string
 ): HTMLButtonElement {
-  const btn = el('button', 'nw-topbar-btn', label) as HTMLButtonElement
+  const btn = el('button', 'nw-topbar-btn', label)
   btn.type = 'button'
   btn.dataset.menuUtility = 'true'
   if (testId) btn.dataset.testid = testId
@@ -312,11 +312,22 @@ export function makeUtilityButton(
 
 export function makeCopyInviteButton(inviteUrl: string): HTMLButtonElement {
   const btn = makeUtilityButton('Copy Invite', () => {
-    void navigator.clipboard?.writeText(inviteUrl).catch(() => undefined)
-    btn.textContent = 'Copied!'
-    window.setTimeout(() => {
-      if (btn.isConnected) btn.textContent = 'Copy Invite'
-    }, 1500)
+    const showFeedback = (label: string): void => {
+      if (!btn.isConnected) return
+      btn.textContent = label
+      window.setTimeout(() => {
+        if (btn.isConnected) btn.textContent = 'Copy Invite'
+      }, 1500)
+    }
+    const clipboard = navigator.clipboard
+    if (!clipboard?.writeText) {
+      showFeedback('Copy Failed')
+      return
+    }
+    void clipboard.writeText(inviteUrl).then(
+      () => showFeedback('Copied!'),
+      () => showFeedback('Copy Failed')
+    )
   })
   return btn
 }
@@ -341,11 +352,7 @@ export function createVoiceUnlockButton(
   autoplayBlocked: boolean,
   onUnlock: () => void
 ): HTMLButtonElement {
-  const unlockBtn = el(
-    'button',
-    'nw-btn nw-btn-hi',
-    'Click to enable incoming voice audio'
-  ) as HTMLButtonElement
+  const unlockBtn = el('button', 'nw-btn nw-btn-hi', 'Click to enable incoming voice audio')
   unlockBtn.type = 'button'
   unlockBtn.dataset.menuUtility = 'true'
   unlockBtn.dataset.testid = 'mp-voice-unlock-btn'
@@ -377,7 +384,7 @@ export function createPeerAudioControls(opts: {
     'button',
     `nw-btn nw-btn-sm nw-peer-mute-btn${isMuted ? ' nw-btn-hi' : ''}`,
     isMuted ? 'Unmute' : 'Mute'
-  ) as HTMLButtonElement
+  )
   muteBtn.type = 'button'
   if (opts.menuUtility) muteBtn.dataset.menuUtility = 'true'
   muteBtn.dataset.testid = `${opts.testIdPrefix}-mute-${opts.peerId}`

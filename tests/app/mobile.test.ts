@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { hasDesktopPointerLock, MobileErgonomics } from '../../src/app/mobile'
-import { defaultControlMode, loadSettings } from '../../src/app/settings'
+import {
+  defaultControlMode,
+  defaultSettings,
+  loadSettings,
+  saveSettings
+} from '../../src/app/settings'
 import { computeViewportSize } from '../../src/render/renderer'
 
 describe('app/mobile iOS pinch-zoom guards & viewport sizing', () => {
@@ -152,5 +157,126 @@ describe('app/mobile iOS pinch-zoom guards & viewport sizing', () => {
     vi.stubGlobal('HTMLElement', FakeHTMLElementNoPL)
     expect(hasDesktopPointerLock()).toBe(false)
     expect(defaultControlMode()).toBe('keyboard')
+  })
+
+  it('cancels in-flight Screen Wake Lock acquisition on flight exit/hide and re-acquires cleanly on visibility return', async () => {
+    const docListeners = new Map<string, Set<(e: unknown) => void>>()
+    const doc = {
+      hidden: false,
+      documentElement: {},
+      createElement: () => ({
+        className: '',
+        type: '',
+        textContent: '',
+        style: {} as Record<string, string>,
+        setAttribute: () => {},
+        addEventListener: () => {},
+        appendChild: () => {},
+        remove: () => {}
+      }),
+      addEventListener: (t: string, fn: (e: unknown) => void) => {
+        if (!docListeners.has(t)) docListeners.set(t, new Set())
+        docListeners.get(t)!.add(fn)
+      },
+      removeEventListener: (t: string, fn: (e: unknown) => void) => {
+        docListeners.get(t)?.delete(fn)
+      }
+    }
+
+    const pendingRequests: Array<(sentinel: WakeLockSentinel) => void> = []
+    const makeSentinel = () => {
+      let released = false
+      const release = vi.fn(() => {
+        released = true
+        return Promise.resolve()
+      })
+      const sentinel = {
+        get released() {
+          return released
+        },
+        type: 'screen',
+        release,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+        onrelease: null
+      } as unknown as WakeLockSentinel
+      return { sentinel, release }
+    }
+
+    vi.stubGlobal('document', doc)
+    vi.stubGlobal('window', {
+      innerWidth: 844,
+      innerHeight: 390,
+      matchMedia: () => ({ matches: false }),
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    })
+    vi.stubGlobal('navigator', {
+      maxTouchPoints: 5,
+      wakeLock: {
+        request: vi.fn(
+          () =>
+            new Promise<WakeLockSentinel>((resolve) => {
+              pendingRequests.push(resolve)
+            })
+        )
+      }
+    })
+
+    const mobile = new MobileErgonomics(doc.createElement() as unknown as HTMLElement)
+
+    // 1. Acquire starts while flying, then flight ends BEFORE promise resolves -> must release immediately
+    mobile.setFlightActive(true)
+    expect(pendingRequests).toHaveLength(1)
+    mobile.setFlightActive(false)
+    const first = makeSentinel()
+    pendingRequests.shift()!(first.sentinel)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(first.release).toHaveBeenCalledTimes(1)
+
+    // 2. Acquire starts while flying, tab hides BEFORE promise resolves -> must release immediately
+    mobile.setFlightActive(true)
+    expect(pendingRequests).toHaveLength(1)
+    doc.hidden = true
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn({})
+    const second = makeSentinel()
+    pendingRequests.shift()!(second.sentinel)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(second.release).toHaveBeenCalledTimes(1)
+
+    // 3. Tab becomes visible again while flightActive -> re-acquires and keeps sentinel until dispose
+    doc.hidden = false
+    for (const fn of docListeners.get('visibilitychange') ?? []) fn({})
+    expect(pendingRequests).toHaveLength(1)
+    const third = makeSentinel()
+    pendingRequests.shift()!(third.sentinel)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(third.release).not.toHaveBeenCalled()
+
+    mobile.dispose()
+    expect(third.release).toHaveBeenCalledTimes(1)
+  })
+
+  it('caps turnBrokerUrl and turnAccessKey lengths in loadSettings() and supports injected Storage', () => {
+    const store = new Map<string, string>()
+    const fakeStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v)
+      }
+    } as unknown as Storage
+
+    const s = defaultSettings()
+    s.turnBrokerUrl = 'https://turn.example/' + 'x'.repeat(400)
+    s.turnAccessKey = 'k'.repeat(300)
+    saveSettings(s, fakeStorage)
+
+    const loaded = loadSettings(fakeStorage)
+    expect(loaded.turnBrokerUrl).toHaveLength(256)
+    expect(loaded.turnAccessKey).toHaveLength(128)
   })
 })

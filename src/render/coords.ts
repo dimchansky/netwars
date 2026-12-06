@@ -25,10 +25,6 @@ export function nwPosToThree(pos: Vec3, out = new THREE.Vector3()): THREE.Vector
   return out.set(pos[0] * WORLD_SCALE, -pos[1] * WORLD_SCALE, -pos[2] * WORLD_SCALE)
 }
 
-export function nwVecToThree(v: Vec3, out = new THREE.Vector3()): THREE.Vector3 {
-  return out.set(v[0], -v[1], -v[2])
-}
-
 /**
  * Convert a NetWars right-handed orientation { fwd, right, up } (fwd x right = up)
  * into a Three.js rotation Matrix4 with determinant +1.

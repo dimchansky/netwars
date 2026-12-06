@@ -31,31 +31,6 @@ export const DEFAULT_KEY_BINDINGS: KeyBindings = {
 
 export const PAUSE_CODES = new Set(['F2', 'KeyP'])
 
-export interface RemapResult {
-  bindings: KeyBindings
-  clearedFrom: { action: KeyName; becameUnbound: boolean }[]
-}
-
-/**
- * Assign `code` as the sole binding of `target` and remove `code` from all other actions
- * so two actions can never share the same physical key.
- */
-export function remapKeyBinding(current: KeyBindings, target: KeyName, code: string): RemapResult {
-  const bindings = cloneBindings(current)
-  const clearedFrom: { action: KeyName; becameUnbound: boolean }[] = []
-  for (const key of Object.keys(bindings) as KeyName[]) {
-    if (key === target) continue
-    const prev = bindings[key]
-    if (prev.includes(code)) {
-      const next = prev.filter((c) => c !== code)
-      bindings[key] = next
-      clearedFrom.push({ action: key, becameUnbound: next.length === 0 })
-    }
-  }
-  bindings[target] = [code]
-  return { bindings, clearedFrom }
-}
-
 export interface RemapAllResult {
   keyBindings: KeyBindings
   voiceKeyCodes: string[]
@@ -211,10 +186,6 @@ export class KeyboardInput {
     this.bindings = cloneBindings(bindings)
     this.rebuildMap()
     this.heldCodes.clear()
-  }
-
-  getBindings(): KeyBindings {
-    return cloneBindings(this.bindings)
   }
 
   setVoiceKeyCodes(codes: readonly string[]): void {

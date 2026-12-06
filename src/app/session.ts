@@ -9,7 +9,12 @@
 import { saveHighScores, type HighScoreEntry, type SinglePlayerCampaign } from './campaign'
 import type { LoopRoom, MultiplayerLoopSession } from './loop'
 import { shouldShowTouchControls } from './mobile'
-import { saveSettings, type TouchControlsMode, type UserSettings } from './settings'
+import {
+  normalizePlayerName,
+  saveSettings,
+  type TouchControlsMode,
+  type UserSettings
+} from './settings'
 import type { RetroAudioBackend } from '../audio/retro'
 import { createMultiplayerWorld, respawnMultiplayerPlayer } from '../core/multiplayer'
 import { BorlandLcgRng } from '../core/rng'
@@ -260,11 +265,6 @@ export class AppSession {
     return this.mpRoom
   }
 
-  /** Exposed for read-only inspection in tests/diagnostics. */
-  getMultiplayerSession(): MultiplayerLoopSession | null {
-    return this.mpSession
-  }
-
   start(): void {
     this.applySettings(this.settings)
     void this.env
@@ -328,7 +328,8 @@ export class AppSession {
 
     this.renderer.setMenuFullViewport(!inGameplayCanvas)
     this.input.setFlightState(inFlight, inMpFlight, Boolean(this.mpSession?.world.spectator))
-    this.input.setVoiceState(this.mpRoom?.voice.getView().micStatus ?? 'off')
+    const voiceView = this.mpRoom?.voice.getView()
+    this.input.setVoiceState(voiceView?.micStatus ?? 'off', voiceView?.micStopReason ?? null)
     this.mobile.setFlightActive(inFlight)
     this.audio.setPaused(!this.mpUi && this.campaign.phase === 'paused')
     this.ui.setPointerLockBanner(
@@ -348,12 +349,16 @@ export class AppSession {
     void this.mpRoom.voice.toggleMic()
   }
 
-  openMultiplayerSetup(prefill?: InviteParams, initialError?: string): void {
+  private teardownRoom(): void {
     this.loop.setMultiplayerSession(null)
     this.mpSession = null
     this.hiddenSinceMs = null
     this.mpRoom?.leave()
     this.mpRoom = null
+  }
+
+  openMultiplayerSetup(prefill?: InviteParams, initialError?: string): void {
+    this.teardownRoom()
     this.campaign.abandonToTitle()
     const { draftRoom, draftPassword, draftPrivateTopic } = resolveInitialRoomDraft(this.settings, {
       prefill,
@@ -385,11 +390,7 @@ export class AppSession {
     }
 
     // Tear down any previous room and clear stale away timer
-    this.loop.setMultiplayerSession(null)
-    this.mpSession = null
-    this.hiddenSinceMs = null
-    this.mpRoom?.leave()
-    this.mpRoom = null
+    this.teardownRoom()
 
     const {
       normalizedInvite,
@@ -425,7 +426,7 @@ export class AppSession {
       const snap = room.getUiSnapshot()
       this.mpUi.snapshot = snap
       this.mpUi.inviteUrl = buildInviteUrl(this.env.getLocationHref(), room.invite)
-      this.input.setVoiceState(snap.voice.micStatus)
+      this.input.setVoiceState(snap.voice.micStatus, snap.voice.micStopReason)
       this.ui.syncMultiplayer('room')
     }
 
@@ -434,7 +435,7 @@ export class AppSession {
       const snap = room.getUiSnapshot()
       this.mpUi.snapshot = snap
       const nextMicStatus = snap.voice.micStatus
-      this.input.setVoiceState(nextMicStatus)
+      this.input.setVoiceState(nextMicStatus, snap.voice.micStopReason)
       const micJustWentLive =
         (lastMicStatus === 'off' || lastMicStatus === 'requesting') && nextMicStatus === 'live'
       lastMicStatus = nextMicStatus
@@ -554,12 +555,8 @@ export class AppSession {
   }
 
   leaveMultiplayerRoom(): void {
-    this.loop.setMultiplayerSession(null)
-    this.mpSession = null
-    this.mpRoom?.leave()
-    this.mpRoom = null
+    this.teardownRoom()
     this.mpUi = null
-    this.hiddenSinceMs = null
     this.env.replaceHash(null)
     this.syncCaptureState()
     this.ui.render()
@@ -755,7 +752,7 @@ export class AppSession {
   }
 
   /**
-   * Preserves Meshpost 0.6.0 instant F5 ghost-session eviction & ship reclaim:
+   * Preserves Meshpost instant F5 ghost-session eviction & ship reclaim:
    * NEVER calls mpRoom.leave() on pagehide.
    */
   handlePageHide(persisted: boolean): void {
@@ -955,7 +952,7 @@ export class AppSession {
         this.leaveMultiplayerRoom()
       },
       onMpSetPlayerName: (name) => {
-        const clean = name.trim().slice(0, 16) || 'Pilot'
+        const clean = normalizePlayerName(name)
         const changed = clean !== this.settings.playerName
         this.applySettings({ ...this.settings, playerName: clean })
         if (!changed) {

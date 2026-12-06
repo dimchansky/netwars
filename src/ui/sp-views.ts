@@ -10,13 +10,7 @@ import {
   MIN_START_LEVEL
 } from '../app/campaign'
 import type { ModelName } from '../assets/models'
-import {
-  createModelSlot,
-  el,
-  makeUtilityButton,
-  type MountedView,
-  type UiViewContext
-} from './dom'
+import { createModelSlot, el, makeUtilityButton, type MountedView, type UiViewContext } from './dom'
 
 export function mountTitleView(ctx: UiViewContext): MountedView {
   const slotElements: HTMLElement[] = []
@@ -75,11 +69,7 @@ export function mountTitleView(ctx: UiViewContext): MountedView {
 
   options.forEach((opt, idx) => {
     const selected = ctx.state.titleSelection === idx
-    const btn = el(
-      'button',
-      `nw-retro-option${selected ? ' selected' : ''}`,
-      opt.label
-    ) as HTMLButtonElement
+    const btn = el('button', `nw-retro-option${selected ? ' selected' : ''}`, opt.label)
     btn.type = 'button'
     btn.dataset.testid = opt.testId
     btn.setAttribute('aria-current', selected ? 'true' : 'false')
@@ -138,11 +128,7 @@ export function mountBriefingView(ctx: UiViewContext): MountedView {
   const topbar = el('div', 'nw-topbar')
   const left = el('div', 'nw-topbar-left')
   left.appendChild(
-    makeUtilityButton(
-      '← Back (ESC)',
-      () => ctx.callbacks.onBackFromBriefing(),
-      'btn-briefing-back'
-    )
+    makeUtilityButton('← Back (ESC)', () => ctx.callbacks.onBackFromBriefing(), 'btn-briefing-back')
   )
   const right = el('div', 'nw-topbar-right')
   right.appendChild(makeUtilityButton('High Scores', () => ctx.openModal('high_scores')))
@@ -206,7 +192,7 @@ export function mountBriefingView(ctx: UiViewContext): MountedView {
 
   screen.appendChild(body)
 
-  const startPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to start') as HTMLButtonElement
+  const startPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to start')
   startPrompt.type = 'button'
   startPrompt.dataset.testid = 'btn-briefing-start'
   startPrompt.addEventListener('click', () => ctx.callbacks.onBriefingContinue())
@@ -261,11 +247,7 @@ export function mountLevelSelectView(ctx: UiViewContext): MountedView {
   const topbar = el('div', 'nw-topbar')
   const left = el('div', 'nw-topbar-left')
   left.appendChild(
-    makeUtilityButton(
-      '← Back (ESC)',
-      () => ctx.callbacks.onBackFromLevelSelect(),
-      'btn-level-back'
-    )
+    makeUtilityButton('← Back (ESC)', () => ctx.callbacks.onBackFromLevelSelect(), 'btn-level-back')
   )
   topbar.appendChild(left)
   topbar.appendChild(el('div', 'nw-topbar-right'))
@@ -276,11 +258,7 @@ export function mountLevelSelectView(ctx: UiViewContext): MountedView {
   const list = el('div', 'nw-level-column')
   for (let lvl = MIN_START_LEVEL; lvl <= MAX_START_LEVEL; lvl++) {
     const selected = lvl === ctx.state.startLevel
-    const btn = el(
-      'button',
-      `nw-level-row${selected ? ' selected' : ''}`,
-      String(lvl)
-    ) as HTMLButtonElement
+    const btn = el('button', `nw-level-row${selected ? ' selected' : ''}`, String(lvl))
     btn.type = 'button'
     btn.dataset.testid = `level-option-${lvl}`
     btn.setAttribute('aria-current', selected ? 'true' : 'false')
@@ -302,7 +280,7 @@ export function mountLevelSelectView(ctx: UiViewContext): MountedView {
   }
   screen.appendChild(list)
 
-  const startPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to start') as HTMLButtonElement
+  const startPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to start')
   startPrompt.type = 'button'
   startPrompt.dataset.testid = 'btn-level-start'
   startPrompt.addEventListener('click', () => ctx.callbacks.onStartGame(ctx.state.startLevel))
@@ -352,11 +330,7 @@ export function mountLevelIntroView(ctx: UiViewContext): MountedView {
   const topbar = el('div', 'nw-topbar')
   const left = el('div', 'nw-topbar-left')
   left.appendChild(
-    makeUtilityButton(
-      '← Back (ESC)',
-      () => ctx.callbacks.onBackFromLevelIntro(),
-      'btn-intro-back'
-    )
+    makeUtilityButton('← Back (ESC)', () => ctx.callbacks.onBackFromLevelIntro(), 'btn-intro-back')
   )
   topbar.appendChild(left)
   topbar.appendChild(el('div', 'nw-topbar-right'))
@@ -386,11 +360,7 @@ export function mountLevelIntroView(ctx: UiViewContext): MountedView {
   }
   screen.appendChild(rowsWrap)
 
-  const contPrompt = el(
-    'button',
-    'nw-retro-prompt',
-    'Press ENTER to continue'
-  ) as HTMLButtonElement
+  const contPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to continue')
   contPrompt.type = 'button'
   contPrompt.dataset.testid = 'btn-level-continue'
   contPrompt.addEventListener('click', () => ctx.callbacks.onBeginFlight())
@@ -474,11 +444,7 @@ export function mountLevelCompleteView(ctx: UiViewContext): MountedView {
   )
   screen.appendChild(bonusInfo)
 
-  const nextPrompt = el(
-    'button',
-    'nw-retro-prompt',
-    'Press ENTER to continue'
-  ) as HTMLButtonElement
+  const nextPrompt = el('button', 'nw-retro-prompt', 'Press ENTER to continue')
   nextPrompt.type = 'button'
   nextPrompt.dataset.testid = 'btn-level-next'
   nextPrompt.addEventListener('click', () => ctx.callbacks.onNextLevel())
@@ -512,7 +478,7 @@ export function mountHighScoreEntryView(ctx: UiViewContext): MountedView {
 
   form.appendChild(el('div', 'nw-retro-heading', 'Enter your initials'))
 
-  const saveBtn = el('button', 'nw-retro-prompt', 'Press ENTER to save') as HTMLButtonElement
+  const saveBtn = el('button', 'nw-retro-prompt', 'Press ENTER to save')
   saveBtn.type = 'submit'
   saveBtn.dataset.testid = 'hiscore-save-btn'
   form.appendChild(saveBtn)

@@ -9,7 +9,7 @@ import {
   isTouchDeviceDefault,
   toggleFullscreen
 } from '../app/mobile'
-import { defaultSettings, type UserSettings } from '../app/settings'
+import { defaultSettings, normalizePlayerName, type UserSettings } from '../app/settings'
 import { formatShortUserId, pilotIdentityStore } from '../net/identity'
 import { canUseWebCrypto } from '../net/invite'
 import {
@@ -51,11 +51,7 @@ export function mountHighScoresModal(ctx: UiViewContext): MountedView {
   }
   screen.appendChild(list)
 
-  const closeBtn = el(
-    'button',
-    'nw-retro-prompt',
-    'Press ESC or ENTER to close'
-  ) as HTMLButtonElement
+  const closeBtn = el('button', 'nw-retro-prompt', 'Press ESC or ENTER to close')
   closeBtn.type = 'button'
   closeBtn.dataset.testid = 'hiscores-close-btn'
   closeBtn.addEventListener('click', () => ctx.closeModal())
@@ -200,11 +196,7 @@ export function mountControlsModal(ctx: UiViewContext): MountedView {
   body.appendChild(notes)
   screen.appendChild(body)
 
-  const closeBtn = el(
-    'button',
-    'nw-retro-prompt nw-help-close',
-    'Press ESC or ENTER to close'
-  ) as HTMLButtonElement
+  const closeBtn = el('button', 'nw-retro-prompt nw-help-close', 'Press ESC or ENTER to close')
   closeBtn.type = 'button'
   closeBtn.dataset.testid = 'help-close-btn'
   closeBtn.addEventListener('click', () => ctx.closeModal())
@@ -535,7 +527,7 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
       'button',
       'nw-btn nw-btn-sm',
       settingsState.regeneratingPilotId ? '...' : 'New ID'
-    ) as HTMLButtonElement
+    )
     newIdBtn.type = 'button'
     newIdBtn.dataset.testid = 'settings-regenerate-id'
     newIdBtn.disabled = !cryptoOk || settingsState.regeneratingPilotId
@@ -564,7 +556,7 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
     const nameField = textField('Pilot Callsign', s.playerName, 'Pilot', (v) =>
       ctx.callbacks.onUpdateSettings({
         ...ctx.getSettings(),
-        playerName: v.trim().slice(0, 16) || 'Pilot'
+        playerName: normalizePlayerName(v)
       })
     )
     const nameInp = nameField.querySelector('input')!

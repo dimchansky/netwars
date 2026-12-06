@@ -17,7 +17,8 @@ import {
   type DeathConfirmPromptMode,
   type TouchFullscreenPort,
   type TouchHandedness,
-  type TouchMicStatus
+  type TouchMicStatus,
+  type TouchMicStopReason
 } from './touch'
 
 export interface FlightInputSettings {
@@ -162,8 +163,8 @@ export class FlightInput {
     this.touch.setFlightState(active, isMultiplayer, isSpectator)
   }
 
-  setVoiceState(status: TouchMicStatus): void {
-    this.touch.setVoiceState(status)
+  setVoiceState(status: TouchMicStatus, stopReason: TouchMicStopReason = null): void {
+    this.touch.setVoiceState(status, stopReason)
   }
 
   setDeathConfirmPrompt(mode: DeathConfirmPromptMode): void {

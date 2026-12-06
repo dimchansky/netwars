@@ -86,6 +86,31 @@ export function validateWsRelayUrl(raw: string | undefined): string | null {
   return normalized
 }
 
+/**
+ * Validate an optional TURN credential broker URL.
+ * - Allows `https://` (or `http://` strictly on loopback `localhost` / `127.0.0.1` / `[::1]`).
+ * - Rejects embedded credentials, `#` fragments, and `>256` chars.
+ */
+export function validateTurnBrokerUrl(raw: string | undefined): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed.length > 256 || trimmed.includes('#')) return null
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+  if (parsed.username || parsed.password || parsed.hash) return null
+  const isLocalHttp =
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '[::1]')
+  if (parsed.protocol !== 'https:' && !isLocalHttp) return null
+  return trimmed
+}
+
 export function generateRoomName(): string {
   const bytes = new Uint8Array(4)
   crypto.getRandomValues(bytes)
@@ -139,8 +164,11 @@ export function encodeInviteHash(invite: InviteParams): string {
     }
   }
   if (invite.turnUrl && invite.mode !== 'tab') {
-    payload.tu = invite.turnUrl
-    if (invite.turnKey) payload.tk = invite.turnKey
+    const validTurn = validateTurnBrokerUrl(invite.turnUrl)
+    if (validTurn) {
+      payload.tu = validTurn
+      if (invite.turnKey) payload.tk = invite.turnKey
+    }
   }
   return '#c=' + toBase64Url(JSON.stringify(payload))
 }
@@ -198,8 +226,18 @@ export function parseInviteHash(hash: string): {
           wsUrl = validWs
         }
       }
-      if (parsed.tu !== undefined && (typeof parsed.tu !== 'string' || parsed.tu.length > 256)) {
-        return { invite: null, error: 'Invalid TURN URL in invite link.' }
+      let turnUrl: string | undefined
+      if (parsed.tu !== undefined) {
+        if (typeof parsed.tu !== 'string') {
+          return { invite: null, error: 'Invalid TURN URL in invite link.' }
+        }
+        if (parsed.tu.trim().length > 0) {
+          const validTurn = validateTurnBrokerUrl(parsed.tu)
+          if (!validTurn) {
+            return { invite: null, error: 'Invalid TURN URL in invite link.' }
+          }
+          turnUrl = validTurn
+        }
       }
       if (parsed.tk !== undefined && (typeof parsed.tk !== 'string' || parsed.tk.length > 128)) {
         return { invite: null, error: 'Invalid TURN API key in invite link.' }
@@ -210,7 +248,6 @@ export function parseInviteHash(hash: string): {
       const privateTopic = Boolean(
         (parsed.pt === 1 || parsed.pt === true) && password && mode !== 'tab'
       )
-      const turnUrl = typeof parsed.tu === 'string' && parsed.tu.length > 0 ? parsed.tu : undefined
       const turnKey =
         turnUrl && typeof parsed.tk === 'string' && parsed.tk.length > 0 ? parsed.tk : undefined
       return {

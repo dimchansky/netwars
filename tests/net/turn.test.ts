@@ -20,6 +20,7 @@ import {
   normalizeRoomInvite,
   parseInviteHash,
   resolveInitialRoomDraft,
+  validateTurnBrokerUrl,
   validateWsRelayUrl
 } from '../../src/net/invite'
 import { formatRoomError } from '../../src/net/room'
@@ -153,6 +154,32 @@ describe('net/invite URL fragment codec', () => {
     expect(validateWsRelayUrl('wss://relay.example.com/ws#frag')).toBeNull()
     expect(validateWsRelayUrl('wss://relay.example.com/ws#')).toBeNull()
     expect(validateWsRelayUrl('wss://relay.example.com/' + 'a'.repeat(260))).toBeNull()
+  })
+
+  it('validates TURN broker URLs (allows https:// and loopback http://, rejects unsafe schemes/credentials/fragments)', () => {
+    expect(validateTurnBrokerUrl('https://turn.example.workers.dev')).toBe(
+      'https://turn.example.workers.dev'
+    )
+    expect(validateTurnBrokerUrl('http://localhost:8787/turn')).toBe('http://localhost:8787/turn')
+    expect(validateTurnBrokerUrl('http://127.0.0.1:8787/turn')).toBe('http://127.0.0.1:8787/turn')
+    expect(validateTurnBrokerUrl('http://[::1]:8787/turn')).toBe('http://[::1]:8787/turn')
+
+    expect(validateTurnBrokerUrl('')).toBeNull()
+    expect(validateTurnBrokerUrl('javascript:alert(1)')).toBeNull()
+    expect(validateTurnBrokerUrl('http://remote-turn.example/turn')).toBeNull()
+    expect(validateTurnBrokerUrl('https://user:pass@turn.example/turn')).toBeNull()
+    expect(validateTurnBrokerUrl('https://turn.example/turn#frag')).toBeNull()
+    expect(validateTurnBrokerUrl('https://turn.example/' + 'a'.repeat(260))).toBeNull()
+
+    const badTurn =
+      '#c=' +
+      btoa(JSON.stringify({ r: 'bad-turn', tu: 'javascript:alert(1)' }))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '')
+    const parsedBadTurn = parseInviteHash(badTurn)
+    expect(parsedBadTurn.invite).toBeNull()
+    expect(parsedBadTurn.error).toMatch(/Invalid TURN URL/i)
   })
 
   it('round-trips custom wsUrl in #c=, omits built-in HOSTED_WS_RELAYS and m=tab wsUrl, and rejects invalid ws', () => {

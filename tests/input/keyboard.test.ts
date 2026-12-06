@@ -3,8 +3,7 @@ import {
   DEFAULT_KEY_BINDINGS,
   DEFAULT_VOICE_KEY_CODES,
   KeyboardInput,
-  remapAllBindings,
-  remapKeyBinding
+  remapAllBindings
 } from '../../src/input/keyboard'
 
 describe('KeyboardInput latch semantics & safety', () => {
@@ -118,22 +117,22 @@ describe('KeyboardInput latch semantics & safety', () => {
     expect(kbd.consumeFrameKeys()).toEqual({})
   })
 
-  it('deduplicates conflicting bindings in remapKeyBinding() and reports becameUnbound accurately', () => {
+  it('deduplicates conflicting flight bindings in remapAllBindings() and reports becameUnbound accurately', () => {
     // Reassigning sole binding (Space from fire -> shift) leaves fire unbound
-    const r1 = remapKeyBinding(DEFAULT_KEY_BINDINGS, 'shift', 'Space')
-    expect(r1.bindings.shift).toEqual(['Space'])
-    expect(r1.bindings.fire).toEqual([])
+    const r1 = remapAllBindings(DEFAULT_KEY_BINDINGS, DEFAULT_VOICE_KEY_CODES, 'shift', 'Space')
+    expect(r1.keyBindings.shift).toEqual(['Space'])
+    expect(r1.keyBindings.fire).toEqual([])
     expect(r1.clearedFrom).toEqual([{ action: 'fire', becameUnbound: true }])
 
     // Reassigning one key from a multi-key binding (ShiftLeft from shift -> fire) keeps ShiftRight + KeyE
-    const r2 = remapKeyBinding(DEFAULT_KEY_BINDINGS, 'fire', 'ShiftLeft')
-    expect(r2.bindings.fire).toEqual(['ShiftLeft'])
-    expect(r2.bindings.shift).toEqual(['ShiftRight', 'KeyE'])
+    const r2 = remapAllBindings(DEFAULT_KEY_BINDINGS, DEFAULT_VOICE_KEY_CODES, 'fire', 'ShiftLeft')
+    expect(r2.keyBindings.fire).toEqual(['ShiftLeft'])
+    expect(r2.keyBindings.shift).toEqual(['ShiftRight', 'KeyE'])
     expect(r2.clearedFrom).toEqual([{ action: 'shift', becameUnbound: false }])
 
     // Reassigning same key to same action reports no conflicts
-    const r3 = remapKeyBinding(DEFAULT_KEY_BINDINGS, 'fire', 'Space')
-    expect(r3.bindings.fire).toEqual(['Space'])
+    const r3 = remapAllBindings(DEFAULT_KEY_BINDINGS, DEFAULT_VOICE_KEY_CODES, 'fire', 'Space')
+    expect(r3.keyBindings.fire).toEqual(['Space'])
     expect(r3.clearedFrom).toEqual([])
   })
 

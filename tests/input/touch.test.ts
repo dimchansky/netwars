@@ -268,6 +268,14 @@ describe('TouchControls multi-touch lifecycle', () => {
     menuBtn.dispatch('click', {})
     expect(menuTaps).toBe(1)
 
+    // Voice mic button reflects hardware disconnect ('ended') as MIC: LOST in multiplayer flight
+    tc.setFlightState(true, true, false)
+    const micBtn = container.findByTestId('touch-mic-btn')!
+    tc.setVoiceState('off', 'ended')
+    expect(micBtn.textContent).toBe('MIC: LOST')
+    tc.setVoiceState('off', 'stopped')
+    expect(micBtn.textContent).toBe('MIC')
+
     tc.dispose()
   })
 })

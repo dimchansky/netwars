@@ -50,7 +50,6 @@ export {
   formatPeerVoiceBadge,
   formatRoomNotice,
   formatSignalingBadge,
-  type ModalView,
   type MultiplayerDraftPatch,
   type MultiplayerUiState,
   type UiCallbacks

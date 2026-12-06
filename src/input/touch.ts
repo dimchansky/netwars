@@ -16,6 +16,7 @@ export const TOUCH_PARK_Y = MOUSE_PARK_Y // 171
 
 export type TouchHandedness = 'left_stick' | 'right_stick'
 export type TouchMicStatus = 'off' | 'requesting' | 'live' | 'muted' | 'error'
+export type TouchMicStopReason = 'stopped' | 'ended' | null
 export type DeathConfirmPromptMode = 'none' | 'continue' | 'respawn'
 
 export interface TouchFullscreenPort {
@@ -106,6 +107,7 @@ export class TouchControls {
   private isMultiplayer = false
   private isSpectator = false
   private micStatus: TouchMicStatus = 'off'
+  private micStopReason: TouchMicStopReason = null
   private sensitivity = 1.0
   private deadzone = 0.12
   private gyroEnabled = false
@@ -289,8 +291,9 @@ export class TouchControls {
     this.syncDom()
   }
 
-  setVoiceState(status: TouchMicStatus): void {
+  setVoiceState(status: TouchMicStatus, stopReason: TouchMicStopReason = null): void {
     this.micStatus = status
+    this.micStopReason = stopReason
     this.syncMicButton()
   }
 
@@ -309,14 +312,9 @@ export class TouchControls {
       const fallback = Math.min(148, maxInset)
       return { insetLeft: fallback, insetRight: fallback }
     }
-    const leftEdge =
-      Math.min(stickRect.left, actionRect.left) === stickRect.left
-        ? stickRect.right
-        : actionRect.right
+    const leftEdge = stickRect.left <= actionRect.left ? stickRect.right : actionRect.right
     const rightEdge =
-      Math.max(stickRect.right, actionRect.right) === actionRect.right
-        ? vw - actionRect.left
-        : vw - stickRect.left
+      actionRect.right >= stickRect.right ? vw - actionRect.left : vw - stickRect.left
     return {
       insetLeft: Math.min(maxInset, Math.max(0, Math.ceil(leftEdge + 6))),
       insetRight: Math.min(maxInset, Math.max(0, Math.ceil(rightEdge + 6)))
@@ -426,6 +424,9 @@ export class TouchControls {
       this.micBtn.className = 'nw-touch-pill'
     } else if (this.micStatus === 'requesting') {
       this.micBtn.textContent = 'MIC...'
+      this.micBtn.className = 'nw-touch-pill'
+    } else if (this.micStatus === 'off' && this.micStopReason === 'ended') {
+      this.micBtn.textContent = 'MIC: LOST'
       this.micBtn.className = 'nw-touch-pill'
     } else {
       this.micBtn.textContent = 'MIC'
