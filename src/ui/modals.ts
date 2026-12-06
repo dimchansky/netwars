@@ -15,9 +15,11 @@ import { canUseWebCrypto } from '../net/invite'
 import {
   ACTION_LABELS,
   BINDABLE_ACTIONS,
+  bindTwoStepConfirm,
   createMicDeviceSelect,
   el,
   formatKeyCodes,
+  labeledField,
   makeUtilityButton,
   rangeField,
   selectField,
@@ -31,6 +33,10 @@ import {
 
 export function mountHighScoresModal(ctx: UiViewContext): MountedView {
   const screen = el('div', 'nw-retro-screen nw-retro-solid nw-retro-hiscores')
+  screen.setAttribute('role', 'dialog')
+  screen.setAttribute('aria-modal', 'true')
+  screen.setAttribute('aria-labelledby', 'nw-hiscores-title')
+  screen.tabIndex = -1
 
   const topbar = el('div', 'nw-topbar')
   const left = el('div', 'nw-topbar-left')
@@ -39,7 +45,9 @@ export function mountHighScoresModal(ctx: UiViewContext): MountedView {
   topbar.appendChild(el('div', 'nw-topbar-right'))
   screen.appendChild(topbar)
 
-  screen.appendChild(el('h2', 'nw-retro-heading', 'High Score Table'))
+  const title = el('h2', 'nw-retro-heading', 'High Score Table')
+  title.id = 'nw-hiscores-title'
+  screen.appendChild(title)
 
   const list = el('div', 'nw-hiscores-list')
   for (const entry of ctx.campaign.highScores) {
@@ -72,6 +80,10 @@ export function mountControlsModal(ctx: UiViewContext): MountedView {
   const mouseActive = s.controlMode !== 'keyboard'
   const mouseReversed = s.controlMode === 'mouse_reversed'
   const screen = el('div', 'nw-retro-screen nw-retro-solid nw-retro-help')
+  screen.setAttribute('role', 'dialog')
+  screen.setAttribute('aria-modal', 'true')
+  screen.setAttribute('aria-labelledby', 'nw-help-title')
+  screen.tabIndex = -1
 
   const topbar = el('div', 'nw-topbar')
   const left = el('div', 'nw-topbar-left')
@@ -86,7 +98,9 @@ export function mountControlsModal(ctx: UiViewContext): MountedView {
     : mouseActive
       ? 'Keyboard & Mouse Controls:'
       : 'Keyboard Controls:'
-  body.appendChild(el('h2', 'nw-help-heading', headingText))
+  const heading = el('h2', 'nw-help-heading', headingText)
+  heading.id = 'nw-help-title'
+  body.appendChild(heading)
 
   interface HelpToken {
     text: string
@@ -217,7 +231,13 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
   let micPicker: MicDeviceSelectHandle | null = null
 
   const card = el('div', 'nw-card nw-card-settings')
-  card.appendChild(el('h2', 'nw-heading', 'SETTINGS'))
+  card.setAttribute('role', 'dialog')
+  card.setAttribute('aria-modal', 'true')
+  card.setAttribute('aria-labelledby', 'nw-settings-title')
+  card.tabIndex = -1
+  const settingsTitle = el('h2', 'nw-heading', 'SETTINGS')
+  settingsTitle.id = 'nw-settings-title'
+  card.appendChild(settingsTitle)
 
   const update = (patch: Partial<UserSettings>): void => {
     ctx.callbacks.onUpdateSettings({ ...ctx.getSettings(), ...patch })
@@ -277,6 +297,7 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
   body.setAttribute('aria-labelledby', `nw-tab-${mountedTab}`)
 
   if (mountedTab === 'general') {
+    body.appendChild(el('div', 'nw-section-label nw-section-label-first', 'Display'))
     body.appendChild(
       selectField(
         'Graphics Mode',
@@ -301,7 +322,7 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
     )
     if (isFullscreenSupported()) {
       const fsRow = el('div', 'nw-field')
-      fsRow.appendChild(el('span', '', 'Display'))
+      fsRow.appendChild(el('span', '', 'Fullscreen'))
       const fsBtn = el(
         'button',
         'nw-btn nw-btn-sm',
@@ -322,6 +343,7 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
         )
       )
     }
+    body.appendChild(el('div', 'nw-section-label', 'Audio'))
     body.appendChild(
       selectField(
         'Sound',
@@ -336,6 +358,7 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
     body.appendChild(
       rangeField('Volume', s.soundVolume, 0, 1, 0.05, (v) => update({ soundVolume: v }))
     )
+    body.appendChild(el('div', 'nw-section-label', 'Voice'))
     body.appendChild(
       selectField(
         'Incoming Voice',
@@ -351,16 +374,13 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
       rangeField('Voice Volume', s.voiceVolume, 0, 1, 0.05, (v) => update({ voiceVolume: v }))
     )
 
-    const micRow = el('div', 'nw-field')
-    micRow.appendChild(el('span', '', 'Microphone Input'))
     micPicker = createMicDeviceSelect({
       testId: 'settings-mic-device',
       devices: ctx.getAudioInputDevices(),
       getSelectedId: () => ctx.getSettings().voiceDeviceId,
       onChange: (deviceId) => update({ voiceDeviceId: deviceId })
     })
-    micRow.appendChild(micPicker.select)
-    body.appendChild(micRow)
+    body.appendChild(labeledField('Microphone Input', micPicker.select, undefined, 'nw-mic'))
   } else if (mountedTab === 'controls') {
     const steerField = selectField(
       'Steering Control',
@@ -385,6 +405,8 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
 
     if (settingsState.remapNotice) {
       const noticeEl = el('div', 'nw-notice', settingsState.remapNotice)
+      noticeEl.setAttribute('role', 'status')
+      noticeEl.setAttribute('aria-live', 'polite')
       noticeEl.dataset.testid = 'remap-notice'
       body.appendChild(noticeEl)
     }
@@ -525,7 +547,7 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
     }
     const newIdBtn = el(
       'button',
-      'nw-btn nw-btn-sm',
+      'nw-btn nw-btn-sm nw-regen-id-btn',
       settingsState.regeneratingPilotId ? '...' : 'New ID'
     )
     newIdBtn.type = 'button'
@@ -566,7 +588,7 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
     const wsField = textField(
       'Signaling WS URL',
       s.wsRelayUrl,
-      'wss://... (optional custom relay)',
+      'wss://relay.example/ws (optional)',
       (v) =>
         ctx.callbacks.onUpdateSettings({
           ...ctx.getSettings(),
@@ -623,9 +645,10 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
 
   // Fixed footer (always visible without scrolling)
   const footer = el('div', 'nw-settings-footer')
-  const resetBtn = el('button', 'nw-btn', 'RESET DEFAULTS')
+  const resetBtn = el('button', 'nw-btn nw-reset-btn', 'RESET DEFAULTS')
   resetBtn.type = 'button'
-  resetBtn.addEventListener('click', () => {
+  resetBtn.dataset.testid = 'settings-reset-btn'
+  const disarmReset = bindTwoStepConfirm(resetBtn, 'RESET DEFAULTS', 'CONFIRM RESET?', () => {
     // Discard pending input flush so stale text fields don't overwrite defaults
     flushPending = null
     settingsState.listeningKey = null
@@ -636,7 +659,7 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
   const doneBtn = el('button', 'nw-btn nw-btn-hi', 'DONE')
   doneBtn.type = 'button'
   doneBtn.dataset.testid = 'settings-done-btn'
-  doneBtn.addEventListener('click', () => ctx.closeModal())
+  doneBtn.addEventListener('click', (e) => ctx.closeModal({ restoreFocus: e.detail === 0 }))
   footer.appendChild(resetBtn)
   footer.appendChild(doneBtn)
   card.appendChild(footer)
@@ -647,6 +670,7 @@ export function mountSettingsModal(ctx: UiViewContext): MountedView {
   return {
     rootClassName: 'nw-overlay-root active',
     beforeUnmount() {
+      disarmReset()
       if (ctx.getModal() === 'settings' && mountedTab === settingsState.tab) {
         settingsState.scrollTop = body.scrollTop
       }

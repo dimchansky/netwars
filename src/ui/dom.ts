@@ -137,7 +137,7 @@ export interface MountedView {
 }
 
 export interface UiViewContext {
-  readonly root: HTMLDivElement
+  readonly root: HTMLElement
   readonly campaign: SinglePlayerCampaign
   readonly callbacks: UiCallbacks
   readonly state: UiPersistentState
@@ -145,7 +145,7 @@ export interface UiViewContext {
   getMpState(): MultiplayerUiState | null
   getModal(): ModalView
   openModal(modal: ModalView): void
-  closeModal(): void
+  closeModal(opts?: { restoreFocus?: boolean }): void
   render(): void
   bindRangeDrag(slider: HTMLInputElement): void
   getDraggingRangeEl(): HTMLInputElement | null
@@ -300,35 +300,85 @@ export function el<K extends keyof HTMLElementTagNameMap>(
 export function makeUtilityButton(
   label: string,
   onClick: () => void,
-  testId?: string
+  testId?: string,
+  title?: string
 ): HTMLButtonElement {
   const btn = el('button', 'nw-topbar-btn', label)
   btn.type = 'button'
   btn.dataset.menuUtility = 'true'
   if (testId) btn.dataset.testid = testId
+  if (title) btn.title = title
   btn.addEventListener('click', onClick)
   return btn
 }
 
+export function bindTwoStepConfirm(
+  btn: HTMLButtonElement,
+  idleLabel: string,
+  confirmLabel: string,
+  onConfirm: () => void,
+  timeoutMs = 4000
+): () => void {
+  let armed = false
+  let timer: number | null = null
+
+  const disarm = (): void => {
+    armed = false
+    if (timer !== null) {
+      window.clearTimeout(timer)
+      timer = null
+    }
+    if (btn.isConnected) {
+      btn.textContent = idleLabel
+      btn.classList.remove('nw-btn-confirming')
+      btn.removeAttribute('data-confirming')
+    }
+  }
+
+  btn.addEventListener('click', () => {
+    if (!armed) {
+      armed = true
+      btn.textContent = confirmLabel
+      btn.classList.add('nw-btn-confirming')
+      btn.dataset.confirming = 'true'
+      timer = window.setTimeout(disarm, timeoutMs)
+      return
+    }
+    disarm()
+    onConfirm()
+  })
+
+  return disarm
+}
+
 export function makeCopyInviteButton(inviteUrl: string): HTMLButtonElement {
   const btn = makeUtilityButton('Copy Invite', () => {
-    const showFeedback = (label: string): void => {
+    const showFeedback = (label: string, hint?: string): void => {
       if (!btn.isConnected) return
       btn.textContent = label
+      if (hint) btn.title = hint
       window.setTimeout(() => {
-        if (btn.isConnected) btn.textContent = 'Copy Invite'
+        if (btn.isConnected) {
+          btn.textContent = 'Copy Invite'
+          btn.title = ''
+        }
       }, 1500)
     }
     const clipboard = navigator.clipboard
     if (!clipboard?.writeText) {
-      showFeedback('Copy Failed')
+      showFeedback('Copy Failed', 'Clipboard unavailable — copy the URL from your address bar')
       return
     }
     void clipboard.writeText(inviteUrl).then(
       () => showFeedback('Copied!'),
-      () => showFeedback('Copy Failed')
+      () =>
+        showFeedback(
+          'Copy Failed',
+          'Clipboard permission denied — copy the URL from your address bar'
+        )
     )
   })
+  btn.classList.add('nw-copy-invite-btn')
   return btn
 }
 
@@ -494,14 +544,35 @@ export function createMicDeviceSelect(opts: {
   return { select, populate }
 }
 
+let fieldIdCounter = 0
+
+export function nextFieldId(prefix = 'nw-field'): string {
+  fieldIdCounter += 1
+  return `${prefix}-${fieldIdCounter}`
+}
+
+export function labeledField(
+  label: string,
+  control: HTMLInputElement | HTMLSelectElement,
+  controlWrapper?: HTMLElement,
+  prefix = 'nw-field'
+): HTMLDivElement {
+  const row = el('div', 'nw-field')
+  const id = control.id || nextFieldId(prefix)
+  control.id = id
+  const lbl = el('label', '', label)
+  lbl.htmlFor = id
+  row.appendChild(lbl)
+  row.appendChild(controlWrapper ?? control)
+  return row
+}
+
 export function selectField(
   label: string,
   value: string,
   options: [string, string][],
   onChange: (v: string) => void
 ): HTMLElement {
-  const row = el('div', 'nw-field')
-  row.appendChild(el('span', '', label))
   const sel = document.createElement('select')
   for (const [val, text] of options) {
     const opt = document.createElement('option')
@@ -511,8 +582,7 @@ export function selectField(
     sel.appendChild(opt)
   }
   sel.addEventListener('change', () => onChange(sel.value))
-  row.appendChild(sel)
-  return row
+  return labeledField(label, sel, undefined, 'nw-select')
 }
 
 export function rangeField(
@@ -523,8 +593,6 @@ export function rangeField(
   step: number,
   onChange: (v: number) => void
 ): HTMLElement {
-  const row = el('div', 'nw-field')
-  row.appendChild(el('span', '', `${label} (${Math.round(value * 100)}%)`))
   const inp = document.createElement('input')
   inp.type = 'range'
   inp.min = String(min)
@@ -532,8 +600,7 @@ export function rangeField(
   inp.step = String(step)
   inp.value = String(value)
   inp.addEventListener('change', () => onChange(Number(inp.value)))
-  row.appendChild(inp)
-  return row
+  return labeledField(`${label} (${Math.round(value * 100)}%)`, inp, undefined, 'nw-range')
 }
 
 export function textField(
@@ -543,14 +610,11 @@ export function textField(
   onChange: (v: string) => void,
   type: 'text' | 'password' = 'text'
 ): HTMLElement {
-  const row = el('div', 'nw-field')
-  row.appendChild(el('span', '', label))
   const inp = document.createElement('input')
   inp.type = type
   inp.value = value
   inp.placeholder = placeholder
   inp.addEventListener('input', () => onChange(inp.value))
   inp.addEventListener('change', () => onChange(inp.value))
-  row.appendChild(inp)
-  return row
+  return labeledField(label, inp, undefined, 'nw-text')
 }

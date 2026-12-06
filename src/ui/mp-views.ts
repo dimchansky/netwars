@@ -7,6 +7,7 @@ import type { ModelName } from '../assets/models'
 import { canUseWebCrypto } from '../net/invite'
 import type { RoomUiSnapshot } from '../net/room'
 import {
+  bindTwoStepConfirm,
   createMicDeviceSelect,
   createModelSlot,
   createPeerAudioControls,
@@ -18,6 +19,7 @@ import {
   formatPeerVoiceBadge,
   formatRoomNotice,
   formatSignalingBadge,
+  labeledField,
   makeCopyInviteButton,
   makeUtilityButton,
   syncPeerClockBadge,
@@ -118,7 +120,14 @@ export function mountMultiplayerConnectView(
   )
   const right = el('div', 'nw-topbar-right')
   right.appendChild(makeUtilityButton('Settings', () => ctx.openModal('settings')))
-  right.appendChild(makeUtilityButton('Press F1 for help', () => ctx.openModal('controls')))
+  right.appendChild(
+    makeUtilityButton(
+      'Controls',
+      () => ctx.openModal('controls'),
+      undefined,
+      'Controls & Help (F1)'
+    )
+  )
   topbar.appendChild(left)
   topbar.appendChild(right)
   screen.appendChild(topbar)
@@ -130,7 +139,9 @@ export function mountMultiplayerConnectView(
 
   const form = el('form', 'nw-mp-connect-form')
   if (mp.error) {
-    form.appendChild(el('div', 'nw-notice', mp.error))
+    const errEl = el('div', 'nw-notice', mp.error)
+    errEl.setAttribute('role', 'alert')
+    form.appendChild(errEl)
   }
 
   let nameVal = s.playerName || 'Pilot'
@@ -156,39 +167,33 @@ export function mountMultiplayerConnectView(
     }
   }
 
-  const nameRow = el('div', 'nw-field')
-  nameRow.appendChild(el('span', '', 'Pilot Callsign'))
   const nameInput = document.createElement('input')
   nameInput.type = 'text'
   nameInput.maxLength = 16
+  nameInput.setAttribute('autocomplete', 'nickname')
   nameInput.value = nameVal
   nameInput.dataset.testid = 'mp-name-input'
   nameInput.addEventListener('input', () => {
     nameVal = nameInput.value
   })
-  nameRow.appendChild(nameInput)
-  form.appendChild(nameRow)
+  form.appendChild(labeledField('Pilot Callsign', nameInput, undefined, 'nw-mp-name'))
 
   let draftRoomVal = mp.draftRoom
   let draftPasswordVal = mp.draftPassword
   let draftPrivateTopicVal = mp.draftPrivateTopic
 
-  const roomRow = el('div', 'nw-field')
-  roomRow.appendChild(el('span', '', 'Room Name'))
   const roomInput = document.createElement('input')
   roomInput.type = 'text'
   roomInput.maxLength = 64
+  roomInput.autocomplete = 'off'
   roomInput.value = draftRoomVal
   roomInput.dataset.testid = 'mp-room-input'
   roomInput.addEventListener('input', () => {
     draftRoomVal = roomInput.value
     ctx.callbacks.onMpDraftChange({ draftRoom: draftRoomVal })
   })
-  roomRow.appendChild(roomInput)
-  form.appendChild(roomRow)
+  form.appendChild(labeledField('Room Name', roomInput, undefined, 'nw-mp-room'))
 
-  const passRow = el('div', 'nw-field')
-  passRow.appendChild(el('span', '', 'Room Password'))
   const passWrap = el('div', 'nw-input-with-btn')
   const passInput = document.createElement('input')
   passInput.type = 'password'
@@ -202,16 +207,17 @@ export function mountMultiplayerConnectView(
   togglePassBtn.dataset.menuUtility = 'true'
   togglePassBtn.dataset.testid = 'mp-password-toggle'
   togglePassBtn.setAttribute('aria-pressed', 'false')
+  togglePassBtn.setAttribute('aria-label', 'Show room password')
   togglePassBtn.addEventListener('click', () => {
     const revealed = passInput.type === 'password'
     passInput.type = revealed ? 'text' : 'password'
     togglePassBtn.textContent = revealed ? 'Hide' : 'Show'
     togglePassBtn.setAttribute('aria-pressed', revealed ? 'true' : 'false')
+    togglePassBtn.setAttribute('aria-label', revealed ? 'Hide room password' : 'Show room password')
   })
   passWrap.appendChild(passInput)
   passWrap.appendChild(togglePassBtn)
-  passRow.appendChild(passWrap)
-  form.appendChild(passRow)
+  form.appendChild(labeledField('Room Password', passInput, passWrap, 'nw-mp-pass'))
 
   const privateRow = el('div', 'nw-field')
   privateRow.appendChild(el('span', '', 'Private Topic'))
@@ -251,8 +257,15 @@ export function mountMultiplayerConnectView(
   privateRow.appendChild(privateBtn)
   form.appendChild(privateRow)
 
-  const turnRow = el('div', 'nw-field')
-  turnRow.appendChild(el('span', '', 'TURN Broker URL'))
+  const advanced = document.createElement('details')
+  advanced.className = 'nw-disclosure'
+  if (turnUrlVal.length > 0 || turnKeyVal.length > 0) {
+    advanced.open = true
+  }
+  const advSummary = el('summary', 'nw-disclosure-summary', 'Advanced: TURN Relay (Optional)')
+  advanced.appendChild(advSummary)
+
+  const advBody = el('div', 'nw-disclosure-body')
   const turnInput = document.createElement('input')
   turnInput.type = 'url'
   turnInput.placeholder = 'https://turn.example.workers.dev'
@@ -262,11 +275,8 @@ export function mountMultiplayerConnectView(
     turnUrlVal = turnInput.value
   })
   turnInput.addEventListener('change', () => persistConnectSettings())
-  turnRow.appendChild(turnInput)
-  form.appendChild(turnRow)
+  advBody.appendChild(labeledField('TURN Broker URL', turnInput, undefined, 'nw-mp-turn-url'))
 
-  const turnKeyRow = el('div', 'nw-field')
-  turnKeyRow.appendChild(el('span', '', 'TURN API Key'))
   const turnKeyInput = document.createElement('input')
   turnKeyInput.type = 'password'
   turnKeyInput.placeholder = 'Bearer API key (optional)'
@@ -276,11 +286,13 @@ export function mountMultiplayerConnectView(
     turnKeyVal = turnKeyInput.value
   })
   turnKeyInput.addEventListener('change', () => persistConnectSettings())
-  turnKeyRow.appendChild(turnKeyInput)
-  form.appendChild(turnKeyRow)
+  advBody.appendChild(labeledField('TURN API Key', turnKeyInput, undefined, 'nw-mp-turn-key'))
+
+  advanced.appendChild(advBody)
+  form.appendChild(advanced)
 
   const connectActions = el('div', 'nw-mp-connect-actions')
-  const joinBtn = el('button', 'nw-btn nw-btn-hi', mp.connecting ? 'CONNECTING...' : 'JOIN ROOM')
+  const joinBtn = el('button', 'nw-btn nw-btn-hi', mp.connecting ? 'CONNECTING…' : 'JOIN ROOM')
   joinBtn.type = 'submit'
   joinBtn.disabled = mp.connecting
   joinBtn.dataset.testid = 'mp-join-btn'
@@ -315,7 +327,6 @@ export function mountMultiplayerConnectView(
   })
 
   screen.appendChild(form)
-  screen.appendChild(el('div', 'nw-topbar-right'))
   ctx.root.appendChild(screen)
 
   return {
@@ -387,6 +398,7 @@ export function mountMultiplayerLobbyView(ctx: UiViewContext, mp: MultiplayerUiS
     () => ctx.callbacks.onMpStartSpectating(),
     'mp-spectate-btn'
   )
+  specBtn.classList.add('nw-spectate-btn')
   if (snap.selfRole === 'spectator') specBtn.classList.add('active')
   left.appendChild(specBtn)
 
@@ -395,13 +407,21 @@ export function mountMultiplayerLobbyView(ctx: UiViewContext, mp: MultiplayerUiS
     () => ctx.callbacks.onMpToggleMic(),
     'mp-mic-btn'
   )
+  micBtn.classList.add('nw-mic-toggle-btn')
   if (snap.voice.micStatus === 'live') micBtn.classList.add('active')
   micBtn.disabled = snap.voice.micStatus === 'requesting'
   left.appendChild(micBtn)
   left.appendChild(makeUtilityButton('Settings', () => ctx.openModal('settings')))
 
   const right = el('div', 'nw-topbar-right')
-  right.appendChild(makeUtilityButton('Press F1 for help', () => ctx.openModal('controls')))
+  right.appendChild(
+    makeUtilityButton(
+      'Controls',
+      () => ctx.openModal('controls'),
+      undefined,
+      'Controls & Help (F1)'
+    )
+  )
   menubar.appendChild(left)
   menubar.appendChild(right)
   screen.appendChild(menubar)
@@ -409,7 +429,9 @@ export function mountMultiplayerLobbyView(ctx: UiViewContext, mp: MultiplayerUiS
   const statusWrap = el('div', 'nw-mp-status-wrap')
   statusWrap.appendChild(el('h2', 'nw-retro-heading nw-mp-lobby-heading', 'MULTIPLAYER LOBBY'))
   const badges = el('div', 'nw-badges nw-badges-center')
-  badges.appendChild(el('span', 'nw-badge', `ROOM: ${snap.roomName}`))
+  const roomBadge = el('span', 'nw-badge', `ROOM: ${snap.roomName}`)
+  roomBadge.title = `Room: ${snap.roomName}`
+  badges.appendChild(roomBadge)
 
   const signalInfo = formatSignalingBadge(snap.signalingState, snap.signalingTransports)
   const signalBadge = el(
@@ -443,10 +465,16 @@ export function mountMultiplayerLobbyView(ctx: UiViewContext, mp: MultiplayerUiS
     badges.appendChild(el('span', `nw-badge ${turnClass}`, snap.turnMessage ?? snap.turnStatus))
   }
   statusWrap.appendChild(badges)
-  if (mp.error) statusWrap.appendChild(el('div', 'nw-notice', mp.error))
+  if (mp.error) {
+    const errEl = el('div', 'nw-notice', mp.error)
+    errEl.setAttribute('role', 'alert')
+    statusWrap.appendChild(errEl)
+  }
 
   const noticeMsg = formatRoomNotice(snap)
   const noticeEl = el('div', 'nw-notice', noticeMsg)
+  noticeEl.setAttribute('role', 'status')
+  noticeEl.setAttribute('aria-live', 'polite')
   noticeEl.style.display = noticeMsg ? 'block' : 'none'
   statusWrap.appendChild(noticeEl)
 
@@ -492,11 +520,19 @@ export function mountMultiplayerLobbyView(ctx: UiViewContext, mp: MultiplayerUiS
     const claimBtn = el(
       'button',
       `nw-mp-slot-btn${holder ? ' occupied' : ''}`,
-      !snap.discoveryReady ? 'Discovering...' : holder ? `${holder.name} (OCCUPIED)` : 'Free'
+      !snap.discoveryReady ? 'Discovering…' : holder ? `${holder.name} (OCCUPIED)` : 'Free'
     )
     claimBtn.type = 'button'
     claimBtn.disabled = !snap.discoveryReady || holder !== null
     claimBtn.dataset.testid = `mp-claim-${slot}`
+    claimBtn.setAttribute(
+      'aria-label',
+      !snap.discoveryReady
+        ? `Discovering Player ${slot + 1} ship status`
+        : holder
+          ? `${holder.name} (OCCUPIED) — Player ${slot + 1}`
+          : `Free — Claim Player ${slot + 1} ship`
+    )
     claimBtn.addEventListener('focus', () => setMpSlotSelection(slot))
     claimBtn.addEventListener('click', () => {
       setMpSlotSelection(slot)
@@ -544,12 +580,17 @@ export function mountMultiplayerLobbyView(ctx: UiViewContext, mp: MultiplayerUiS
     },
     'mp-peers-toggle'
   )
+  peersToggle.setAttribute('aria-expanded', ctx.state.mpPeersExpanded ? 'true' : 'false')
   peersBar.appendChild(peersToggle)
 
   if (ctx.state.mpPeersExpanded) {
     if (snap.peers.length === 0) {
       peersBar.appendChild(
-        el('div', 'nw-hint', 'No other pilots in this room yet. Share the invite link!')
+        el(
+          'div',
+          'nw-hint',
+          'No other pilots in this room yet. Use Copy Invite above to share the room link.'
+        )
       )
     } else {
       const list = el('div', 'nw-mp-peer-list')
@@ -739,12 +780,20 @@ export function mountMultiplayerNameEntryView(
     () => ctx.callbacks.onMpToggleMic(),
     'mp-mic-btn'
   )
+  micBtn.classList.add('nw-mic-toggle-btn')
   if (snap.voice.micStatus === 'live') micBtn.classList.add('active')
   micBtn.disabled = snap.voice.micStatus === 'requesting'
   right.appendChild(micBtn)
   right.appendChild(makeCopyInviteButton(mp.inviteUrl))
   right.appendChild(makeUtilityButton('Settings', () => ctx.openModal('settings')))
-  right.appendChild(makeUtilityButton('Press F1 for help', () => ctx.openModal('controls')))
+  right.appendChild(
+    makeUtilityButton(
+      'Controls',
+      () => ctx.openModal('controls'),
+      undefined,
+      'Controls & Help (F1)'
+    )
+  )
   topbar.appendChild(left)
   topbar.appendChild(right)
   screen.appendChild(topbar)
@@ -755,8 +804,10 @@ export function mountMultiplayerNameEntryView(
   const nameInput = document.createElement('input')
   nameInput.type = 'text'
   nameInput.maxLength = 16
+  nameInput.setAttribute('autocomplete', 'nickname')
   nameInput.value = s.playerName || 'Pilot'
   nameInput.placeholder = 'Pilot'
+  nameInput.setAttribute('aria-label', 'Pilot name')
   nameInput.className = 'nw-retro-underline-input'
   nameInput.dataset.testid = 'mp-name-entry-input'
 
@@ -893,7 +944,13 @@ export function mountMultiplayerFlightMenuView(
   }
 
   const card = el('div', 'nw-card nw-card-flight-menu')
-  card.appendChild(el('h2', 'nw-heading', 'MULTIPLAYER MENU'))
+  card.setAttribute('role', 'dialog')
+  card.setAttribute('aria-modal', 'true')
+  card.setAttribute('aria-labelledby', 'nw-mp-flight-title')
+  card.tabIndex = -1
+  const flightTitle = el('h2', 'nw-heading', 'MULTIPLAYER MENU')
+  flightTitle.id = 'nw-mp-flight-title'
+  card.appendChild(flightTitle)
   card.appendChild(
     el('p', 'nw-subtitle', `ROOM: ${latestSnap?.roomName ?? ''} · LIVE SIMULATION CONTINUES`)
   )
@@ -936,15 +993,14 @@ export function mountMultiplayerFlightMenuView(
     micRow.appendChild(releaseBtn)
     actions.appendChild(micRow)
 
-    const deviceRow = el('div', 'nw-field nw-mp-flight-mic-row')
-    deviceRow.appendChild(el('span', '', 'Microphone'))
     micPicker = createMicDeviceSelect({
       testId: 'mp-flight-mic-device',
       devices: ctx.getAudioInputDevices(),
       getSelectedId: () => ctx.getSettings().voiceDeviceId,
       onChange: (deviceId) => ctx.callbacks.onMpSwitchMicDevice(deviceId)
     })
-    deviceRow.appendChild(micPicker.select)
+    const deviceRow = labeledField('Microphone', micPicker.select, undefined, 'nw-mp-flight-mic')
+    deviceRow.classList.add('nw-mp-flight-mic-row')
     deviceRowEl = deviceRow
     actions.appendChild(deviceRow)
     syncFlightMicVisibility(latestSnap, ctx.getAudioInputDevices().length)
@@ -962,7 +1018,9 @@ export function mountMultiplayerFlightMenuView(
 
   const leaveBtn = el('button', 'nw-btn nw-btn-primary', 'LEAVE ROOM')
   leaveBtn.type = 'button'
-  leaveBtn.addEventListener('click', () => ctx.callbacks.onMpLeaveRoom())
+  const disarmLeave = bindTwoStepConfirm(leaveBtn, 'LEAVE ROOM', 'CONFIRM LEAVE?', () =>
+    ctx.callbacks.onMpLeaveRoom()
+  )
   actions.appendChild(leaveBtn)
 
   card.appendChild(actions)
@@ -1026,6 +1084,7 @@ export function mountMultiplayerFlightMenuView(
 
   return {
     rootClassName: 'nw-overlay-root active',
+    beforeUnmount: disarmLeave,
     syncMultiplayer(kind, nextMp) {
       const curSnap = nextMp.snapshot
       if (!curSnap) return false

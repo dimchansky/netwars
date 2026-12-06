@@ -297,9 +297,14 @@ describe('GameUi in-process DOM behavior (happy-dom)', () => {
       '[data-testid="settings-callsign"]'
     )!
     callsignInput2.value = 'ShouldBeDiscarded'
-    const resetBtn = Array.from(h.container.querySelectorAll<HTMLButtonElement>('button')).find(
-      (b) => b.textContent === 'RESET DEFAULTS'
+    const resetBtn = h.container.querySelector<HTMLButtonElement>(
+      '[data-testid="settings-reset-btn"]'
     )!
+    // First click arms two-step confirmation without wiping settings yet
+    resetBtn.click()
+    expect(resetBtn.textContent).toBe('CONFIRM RESET?')
+    expect(h.getSettings().keyBindings.fire).toEqual(['KeyJ'])
+    // Second click confirms reset and discards stale pending text inputs
     resetBtn.click()
     expect(h.getSettings().playerName).toBe('Pilot')
     expect(h.getSettings().keyBindings.fire).toEqual(['Space'])
@@ -377,5 +382,35 @@ describe('GameUi in-process DOM behavior (happy-dom)', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(btn2.textContent).toBe('Copy Failed')
+  })
+
+  it('sets dialog semantics, binds form labels, moves focus into modals, and restores focus to trigger on close', () => {
+    const h = createUiHarness()
+    h.ui.render()
+
+    const settingsBtn = Array.from(h.container.querySelectorAll<HTMLButtonElement>('button')).find(
+      (b) => b.textContent === 'Settings'
+    )!
+    settingsBtn.focus()
+    expect(document.activeElement).toBe(settingsBtn)
+
+    settingsBtn.click()
+    const dialog = h.container.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog).not.toBeNull()
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    expect(document.activeElement).toBe(dialog)
+
+    // Every select and range input inside Settings General has an associated <label for="...">
+    for (const ctrl of dialog.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+      'input, select'
+    )) {
+      expect(ctrl.id).toBeTruthy()
+      expect(dialog.querySelector(`label[for="${ctrl.id}"]`)).not.toBeNull()
+    }
+
+    h.ui.closeModal()
+    expect(h.ui.hasOpenModal).toBe(false)
+    expect((document.activeElement as HTMLElement | null)?.textContent).toBe('Settings')
+    h.ui.dispose()
   })
 })

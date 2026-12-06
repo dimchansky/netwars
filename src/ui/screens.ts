@@ -69,7 +69,7 @@ const DEFAULT_UI_PLATFORM: UiPlatformPort = {
 }
 
 export class GameUi {
-  private readonly root: HTMLDivElement
+  private readonly root: HTMLElement
   private readonly banner: HTMLDivElement
   private readonly uiAbort = new AbortController()
   private readonly platform: UiPlatformPort
@@ -89,6 +89,8 @@ export class GameUi {
   }
 
   private modal: ModalView = 'none'
+  private modalTriggerEl: HTMLElement | null = null
+  private modalTriggerHint: { testId?: string; tagName: string; text: string } | null = null
   private lastRenderedPhase: CampaignPhase | null = null
   private activeView: MountedView | null = null
   private draggingRangeEl: HTMLInputElement | null = null
@@ -109,12 +111,14 @@ export class GameUi {
     platform?: Partial<UiPlatformPort>
   ) {
     this.platform = { ...DEFAULT_UI_PLATFORM, ...platform }
-    this.root = document.createElement('div')
+    this.root = document.createElement('main')
     this.root.className = 'nw-overlay-root'
     container.appendChild(this.root)
 
     this.banner = document.createElement('div')
     this.banner.className = 'nw-banner'
+    this.banner.setAttribute('role', 'status')
+    this.banner.setAttribute('aria-live', 'polite')
     this.banner.style.display = 'none'
     container.appendChild(this.banner)
 
@@ -127,7 +131,7 @@ export class GameUi {
       getMpState: this.getMpState,
       getModal: () => this.modal,
       openModal: (modal) => this.openModal(modal),
-      closeModal: () => this.closeModal(),
+      closeModal: (opts) => this.closeModal(opts),
       render: () => this.render(),
       bindRangeDrag: (slider) => {
         slider.addEventListener('pointerdown', () => {
@@ -222,20 +226,65 @@ export class GameUi {
     this.syncBanner()
   }
 
-  openModal(modal: ModalView): void {
+  openModal(modal: ModalView, opts?: { restoreFocus?: boolean }): void {
+    const prevModal = this.modal
+    if (prevModal === 'none' && modal !== 'none' && typeof document !== 'undefined') {
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      this.modalTriggerEl = active
+      this.modalTriggerHint = active
+        ? {
+            testId: active.dataset.testid,
+            tagName: active.tagName,
+            text: (active.textContent ?? '').trim()
+          }
+        : null
+    }
     this.activeView?.flushPendingInputs?.()
     this.modal = modal
     this.state.settings.listeningKey = null
     this.state.settings.remapNotice = null
     this.state.settings.scrollTop = 0
     this.render()
+    if (modal !== 'none') {
+      const dialog = this.root.querySelector<HTMLElement>('[role="dialog"]')
+      if (prevModal === 'none' && dialog?.classList.contains('nw-card')) {
+        dialog.dataset.animateEnter = 'true'
+      }
+      dialog?.focus({ preventScroll: true })
+    } else if (prevModal !== 'none') {
+      const trigger = this.modalTriggerEl
+      const hint = this.modalTriggerHint
+      this.modalTriggerEl = null
+      this.modalTriggerHint = null
+      if (opts?.restoreFocus !== false) {
+        if (trigger && trigger.isConnected) {
+          trigger.focus({ preventScroll: true })
+        } else if (hint) {
+          let restored: HTMLElement | null = null
+          if (hint.testId) {
+            restored = this.root.querySelector<HTMLElement>(`[data-testid="${hint.testId}"]`)
+          }
+          if (!restored && hint.text) {
+            for (const candidate of this.root.querySelectorAll<HTMLElement>(
+              hint.tagName.toLowerCase()
+            )) {
+              if ((candidate.textContent ?? '').trim() === hint.text) {
+                restored = candidate
+                break
+              }
+            }
+          }
+          restored?.focus({ preventScroll: true })
+        }
+      }
+    }
     if (modal === 'settings') {
       void this.refreshAudioInputDevices()
     }
   }
 
-  closeModal(): void {
-    this.openModal('none')
+  closeModal(opts?: { restoreFocus?: boolean }): void {
+    this.openModal('none', opts)
   }
 
   /** Close retro Help or High Scores modals when Enter is pressed (src/screens.c L238). */
@@ -403,7 +452,7 @@ export class GameUi {
   private syncBanner(): void {
     if (this.contextLostBanner) {
       this.banner.style.display = 'block'
-      this.banner.textContent = 'WebGL context lost — restoring graphics...'
+      this.banner.textContent = 'WebGL context lost — restoring graphics…'
       return
     }
     if (this.pointerLockBanner) {

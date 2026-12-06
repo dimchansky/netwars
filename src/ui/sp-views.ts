@@ -10,7 +10,14 @@ import {
   MIN_START_LEVEL
 } from '../app/campaign'
 import type { ModelName } from '../assets/models'
-import { createModelSlot, el, makeUtilityButton, type MountedView, type UiViewContext } from './dom'
+import {
+  bindTwoStepConfirm,
+  createModelSlot,
+  el,
+  makeUtilityButton,
+  type MountedView,
+  type UiViewContext
+} from './dom'
 
 export function mountTitleView(ctx: UiViewContext): MountedView {
   const slotElements: HTMLElement[] = []
@@ -133,7 +140,14 @@ export function mountBriefingView(ctx: UiViewContext): MountedView {
   const right = el('div', 'nw-topbar-right')
   right.appendChild(makeUtilityButton('High Scores', () => ctx.openModal('high_scores')))
   right.appendChild(makeUtilityButton('Settings', () => ctx.openModal('settings')))
-  right.appendChild(makeUtilityButton('Press F1 for help', () => ctx.openModal('controls')))
+  right.appendChild(
+    makeUtilityButton(
+      'Controls',
+      () => ctx.openModal('controls'),
+      undefined,
+      'Controls & Help (F1)'
+    )
+  )
   topbar.appendChild(left)
   topbar.appendChild(right)
   screen.appendChild(topbar)
@@ -340,7 +354,7 @@ export function mountLevelIntroView(ctx: UiViewContext): MountedView {
 
   const rowsWrap = el('div', 'nw-intro-rows')
   for (const row of getLevelIntroRows(world)) {
-    const rowEl = el('div', 'nw-intro-row')
+    const rowEl = el('div', `nw-intro-row${row.count === 0 ? ' zero-count' : ''}`)
     rowEl.dataset.testid = `intro-row-${row.kind}`
 
     rowEl.appendChild(el('div', 'nw-intro-name', row.name))
@@ -380,7 +394,13 @@ export function mountLevelIntroView(ctx: UiViewContext): MountedView {
 
 export function mountPauseView(ctx: UiViewContext): MountedView {
   const card = el('div', 'nw-card')
-  card.appendChild(el('h2', 'nw-heading', 'PAUSED'))
+  card.setAttribute('role', 'dialog')
+  card.setAttribute('aria-modal', 'true')
+  card.setAttribute('aria-labelledby', 'nw-pause-title')
+  card.tabIndex = -1
+  const pauseHeading = el('h2', 'nw-heading', 'PAUSED')
+  pauseHeading.id = 'nw-pause-title'
+  card.appendChild(pauseHeading)
 
   const actions = el('div', 'nw-actions')
   const resumeBtn = el('button', 'nw-btn nw-btn-hi', 'RESUME FLIGHT')
@@ -396,14 +416,18 @@ export function mountPauseView(ctx: UiViewContext): MountedView {
   actions.appendChild(helpBtn)
 
   const quitBtn = el('button', 'nw-btn nw-btn-primary', 'ABANDON GAME')
-  quitBtn.addEventListener('click', () => ctx.callbacks.onAbandon())
+  quitBtn.type = 'button'
+  const disarmQuit = bindTwoStepConfirm(quitBtn, 'ABANDON GAME', 'CONFIRM ABANDON?', () =>
+    ctx.callbacks.onAbandon()
+  )
   actions.appendChild(quitBtn)
 
   card.appendChild(actions)
   ctx.root.appendChild(card)
 
   return {
-    rootClassName: 'nw-overlay-root active'
+    rootClassName: 'nw-overlay-root active',
+    beforeUnmount: disarmQuit
   }
 }
 
@@ -472,6 +496,7 @@ export function mountHighScoreEntryView(ctx: UiViewContext): MountedView {
   input.type = 'text'
   input.maxLength = 3
   input.placeholder = 'ACE'
+  input.setAttribute('aria-label', 'High score initials')
   input.className = 'nw-retro-underline-input nw-retro-initials-input'
   input.dataset.testid = 'hiscore-initials-input'
   form.appendChild(input)
