@@ -313,7 +313,7 @@ export class SinglePlayerCampaign {
       this.activeMessage = null
     }
 
-    // Owned by campaign/loop (API.md #19): decrement deathCountdown once per tick while dead
+    // Decrement deathCountdown once per tick while dead
     if (res.deadScreen && this.world.player.deathCountdown > 0) {
       this.world.player.deathCountdown -= 1
     }

@@ -76,7 +76,7 @@ export interface PlayerState extends ShipState {
   deathCountdown: number
   score: number
   radarZoom: number
-  // Multiplayer fields reserved for peer.ts and Phase 3
+  // Multiplayer-only fields
   slot?: number
   cloakTime?: number
   cloakOn?: boolean

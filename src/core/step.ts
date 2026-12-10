@@ -212,9 +212,8 @@ export function stepSinglePlayer(
   }
 
   const nextShip = shipStep(st.player, heldShipKeys, mouse)
-  // Note: firing & missiles use the rotated camera axes & pre-move position?
-  // Wait: in control.c, rotation happens first (L194-208), THEN fire/missile (L247-275) using
-  // the NEW camera axes and OLD g_ship_position/g_ship_velocity (before velocity control & move L291-337)!
+  // control.c rotates first (L194-208), then fires guns/missiles (L247-275) using the new camera
+  // axes but the pre-move position and velocity (velocity control & move happen at L291-337).
   const rotatedOri = nextShip.ori
   const preMovePos = cloneVec3(st.player.pos)
   const preMoveVel = cloneVec3(st.player.vel)

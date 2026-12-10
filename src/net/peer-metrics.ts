@@ -196,12 +196,7 @@ export class PeerMetricsMonitor {
       const snapshotPeers = Array.from(this.host.getPeers())
       await Promise.allSettled(
         snapshotPeers.map(async (peer) => {
-          let stats
-          try {
-            stats = await room.getStats(peer.peerId)
-          } catch {
-            return
-          }
+          const stats = await room.getStats(peer.peerId)
           if (
             this.host.isLeft() ||
             this.room !== room ||

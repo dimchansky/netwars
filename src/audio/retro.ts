@@ -141,11 +141,7 @@ export class RetroAudioBackend {
     const ctx = this.ctx
     this.ctx = null
     if (ctx) {
-      try {
-        void ctx.close()
-      } catch {
-        // Ignore already-closed audio context errors
-      }
+      void ctx.close().catch(() => undefined)
     }
   }
 
